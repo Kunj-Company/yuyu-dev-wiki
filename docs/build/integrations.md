@@ -82,6 +82,8 @@ export type YuyuEvent = {
 };
 export type YuyuParticipant = {
   id: string; displayName: string; registeredAt: string; checkedInAt?: string | null;
+  // Only with include=attendance, and only for events with per-day check-in
+  dayCheckIns?: { date: string; checkedInAt: string }[];
 };
 type Page<T> = { data: T[]; pagination: { nextCursor: string | null } };
 
@@ -157,9 +159,10 @@ The `include=attendance` call needs both participant scopes. Drop `includeAttend
 | Authentication errors | Missing, malformed, unknown, expired, revoked and disabled credentials all return the same `401 INVALID_CREDENTIAL`. You cannot tell them apart, so check expiry and revocation in the dashboard |
 | Scope errors | `403 INSUFFICIENT_SCOPE`. Add the scope to the client. A credential does not need replacing when scopes change, because scopes belong to the client |
 | Not found | A missing event and another organisation's event both return `404 RESOURCE_NOT_FOUND` |
-| Strict queries | Unknown query parameters, including a caller-supplied organisation id, return `400 INVALID_REQUEST`. Send only `limit`, `cursor`, `attendance` and `include` |
+| Strict queries | Unknown query parameters, including a caller-supplied organisation id, return `400 INVALID_REQUEST`. Send only `limit`, `cursor`, `attendance` and `include`. A query value containing a NUL byte is refused by the proxy with a plain-text `400`, not the JSON error |
+| Per-day check-in | With `include=attendance`, participants of an event with separate check-in for each day also carry `dayCheckIns`, and `checkedInAt` is their earliest check-in on any day |
 | Page size | `limit` 1 to 100, default 50 |
-| Rate limit | 300 requests per minute per IP at the proxy, and 600 per minute per API client, keyed by the client, so extra credentials on one client do not add capacity. A `429` carries `Retry-After: 60`. There are no `X-RateLimit-*` headers |
+| Rate limit | 300 requests per minute per client address at the proxy, and 600 per minute per API client, keyed by the client, so extra credentials on one client do not add capacity. A `429` carries `Retry-After: 60`. There are no `X-RateLimit-*` headers. The client address comes from the operator's trusted proxy header, so several integrations behind one egress address share the proxy bucket |
 | Caching | Every response is `Cache-Control: no-store`. Cache on your side if you poll often |
 | Idempotency | The API is read-only, so every request is safe to repeat. There is no `Idempotency-Key` header because there is nothing to deduplicate |
 | Ordering | Newest created first, by `(createdAt desc, id desc)`. New registrations during a walk can appear on a page you already read, so deduplicate on `id` when you merge pages |
@@ -176,13 +179,14 @@ Disabling the client rejects every credential of that client at once. Rotation, 
 
 ### 1. Register an endpoint
 
-An organisation owner or admin opens **Settings → Webhooks** (`/dashboard/:orgSlug/settings/webhooks`), adds a URL, picks event types and copies the `whsec_` signing secret, shown once. Use **Send test** to deliver a `ping` immediately and see your receiver's response.
+An organisation owner or admin opens **Settings → Webhooks** (`/dashboard/:orgSlug/settings/webhooks`), adds a URL, picks event types and copies the `whsec_` signing secret, shown once. Adding an endpoint, changing its URL or event types, rotating the secret and turning it back on need a sign-in within the last 10 minutes, and the form offers **Sign in again** otherwise. Use **Send test** to deliver a `ping` immediately and see your receiver's response.
 
 Receiver requirements from the source:
 
-- `https://` on port 443 or 8443 only, with a public host name. No credentials in the URL, no IP literals, no `localhost`, `.local` or `.internal`. Redirects are not followed, so a `3xx` is a failure.
-- Reply with a `2xx` within **10 seconds**. Do slow work after you respond.
-- Expect at most 256 KB per body, retries up to 8 attempts over about a day, and a switch-off after 20 consecutive failed attempts. Return `2xx` for event types you do not handle, because other statuses count as failures against the endpoint.
+- `https://` on port 443 or 8443 only, with a public host name. No credentials in the URL, no IP literals, no `localhost`, `.local` or `.internal`. A host that resolves to a private address and one that does not resolve both get "Use a public host name that resolves to a public address." Redirects are not followed, so a `3xx` is a failure.
+- Reply with a `2xx` within **5 seconds**. Do slow work after you respond. The hard timeout is 10 seconds, and a `2xx` slower than 5 seconds is kept as delivered but marked `Slow reply` and counted as a failure of the endpoint.
+- Expect at most 256 KB per body, retries up to 8 attempts over about a day, and a switch-off after 20 consecutive failed attempts or slow replies. Return `2xx` for event types you do not handle, because other statuses count as failures against the endpoint.
+- Deliveries take turns between organisations on the instance, so another organisation's backlog does not delay yours for long.
 - Plan for duplicates and out-of-order delivery. The envelope `id` is stable across retries and **Redeliver**.
 
 For local development, set `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1` on your **development** Yuyu to allow `http://` and loopback receivers on any port. A production server ignores it, and `npm run production:check` fails if it is set. Never set it on a deployed instance. Otherwise expose your receiver through an HTTPS tunnel on 443.
@@ -305,6 +309,8 @@ Run it twice with the same `id` by hand to confirm your de-duplication, and chan
 The seven types (`registration.created`, `registration.status_changed`, `checkin.created`, `checkin.undone`, `event.published`, `event.cancelled`, `feedback.submitted`) and the `ping` test, with every `data` shape, are in [Webhooks](/api/webhooks). Points that matter when you integrate:
 
 - Payloads never carry email addresses, user ids, answers or ticket links. `registration.id` is the registration (RSVP) id. It is the same value as the machine API participant `id`, so you can join the two.
+- On events with per-day check-in, `checkin.created` and `checkin.undone` carry `day: { date, number }`. Other events' payloads have no `day` key, so treat it as optional.
+- An event-group booking sends one `registration.created` per event it registers a pass for. Nothing in the payload identifies the pass, the booking or its contact.
 - The machine API returns only confirmed registrations on standalone events. Webhooks cover more: any registration status, and series occurrences (`event.kind` of `series_occurrence`).
 - Event types and payloads are fixed. You cannot filter by event or add fields. To add a type, see [Add a webhook event](/guides/add-a-webhook-event).
 

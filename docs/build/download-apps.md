@@ -11,6 +11,8 @@ These apps are **alpha builds and are not stable**. They can crash, behave in un
 - A running Yuyu server that you can reach from the phone. The app asks for the server's address when you open it, and there is no default server. See [Deploy Yuyu](/deploy/overview) or [Local setup](/start/local-setup).
 - A server version that supports the [mobile API](/api/mobile-api). The apps and the server change together, so an older or newer server may not work with a given build.
 
+`Yuyu 0.1.0` predates the server's December 2026 security release and contract versions 1.1.0 to 1.5.0. Because the contract only adds things, it still works against a current server, but without the newer behaviour: for example, registering in the app without signing in no longer returns a ticket, which now arrives only by email, and that build's wording does not say so. The **Latest build** includes the app's update to contract 1.5.0, with the "Check your email" answer and the feedback changes. See [What the apps have not caught up with](/build/mobile-apps#what-the-apps-have-not-caught-up-with).
+
 ## Android
 
 The code is in the public repository [Kunj-Company/yuyu-android](https://github.com/Kunj-Company/yuyu-android). It needs Android 8.0 (API 26) or newer.
@@ -18,14 +20,14 @@ The code is in the public repository [Kunj-Company/yuyu-android](https://github.
 | Build | What it is | Download |
 | --- | --- | --- |
 | **Yuyu 0.1.0** | The first tagged release | [Release page](https://github.com/Kunj-Company/yuyu-android/releases/tag/v0.1.0) |
-| **Latest build** | A pre-release that is rebuilt from the `main` branch, so it is the newest and the least tested | [Release page](https://github.com/Kunj-Company/yuyu-android/releases/tag/latest) |
+| **Latest build** | A pre-release that is rebuilt from the `main` branch, so it is the newest and the least tested. As of 23 December 2026 it is the build of `main` at `96cc8a9`, from 23 December 2026 | [Release page](https://github.com/Kunj-Company/yuyu-android/releases/tag/latest) |
 
 Each release page lists these files:
 
 | File | Use it for |
 | --- | --- |
-| `…-release.apk` | Installing on a phone. This is the one most people want. It is about 24 MB. |
-| `…-debug.apk` | Installing a debug build, which is larger (about 49 MB) and meant for developers. |
+| `…-release.apk` | Installing on a phone. This is the one most people want. It is about 25 MB. |
+| `…-debug.apk` | Installing a debug build, which is larger (about 50 MB) and meant for developers. |
 | `…-release.aab` | An Android App Bundle (about 19 MB). It is for app stores and cannot be installed directly. |
 | `SHA256SUMS.txt` | Checksums, so you can check a download. |
 
