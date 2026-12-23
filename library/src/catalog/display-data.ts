@@ -22,7 +22,7 @@ const docs: ComponentDoc[] = [
         ],
       },
     ],
-    notes: ["Keep labels to one word where possible (Going, Waitlist, Draft, Published, Free).", "Long labels truncate to one line by default; use `wrap` for user-named text such as award badges.", "Chip is not interactive. For a toggle use FilterChip."],
+    notes: ["Keep labels to one word where possible (Going, Waitlist, Draft, Published, Free).", "Long labels truncate to one line by default; use `wrap` for user-named text such as award badges.", "A one-line chip whose label is only strings and numbers (for example `{count} going`) gets a title with the full text, so a truncated label can still be read on hover.", "Chip is not interactive. For a toggle use FilterChip."],
     related: ["callout", "avatar"],
   },
   {
@@ -363,6 +363,9 @@ const docs: ComponentDoc[] = [
     notes: [
       "Always pass `label` for tables that can overflow.",
       "Use TD className to align numbers (text-right, tabular-nums).",
+      "The table sets overflow-wrap: break-word, so a long unbroken name or email breaks inside its cell without changing how columns are sized.",
+      "For rows in groups, give each group its own TBody that starts with a heading row: a TH with scope=\"colgroup\" spanning every column. TH accepts scope, so it overrides the default.",
+      "A sortable column puts a link or button inside the TH and sets aria-sort on the TH: the sorted column says ascending or descending, the others none.",
       "useLoadMoreFocus moves focus to the first newly loaded row after a Load more press, unless focus has already moved elsewhere. Rows must be direct children of the element with the listId.",
     ],
     related: ["page-number-pager", "detail-list", "empty-state"],

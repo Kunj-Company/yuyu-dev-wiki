@@ -172,9 +172,9 @@ const docs: ComponentDoc[] = [
     slug: "site-footer",
     name: "SiteFooter",
     group: "Chrome",
-    source: "components/chrome/SiteFooter.tsx",
+    source: ["components/chrome/SiteFooter.tsx", "components/chrome/SourceCodeLink.tsx"],
     description: "Footers for every surface: SiteFooter for Yuyu's own pages, EventFooter for event-facing pages and EmbedCredit for embedded events.",
-    exports: ["SiteFooter", "EventFooter", "EmbedCredit", "SiteFooterCredit", "EventFooterLinks"],
+    exports: ["SiteFooter", "EventFooter", "EmbedCredit", "SiteFooterCredit", "EventFooterLinks", "EventFooterBrand", "SourceCodeUrlProvider", "useSourceCodeUrl"],
     props: [
       { items: [{ name: "(none)", type: "-", description: "SiteFooter, EventFooter and EmbedCredit take no props. SiteFooter reads the pathname and auth session to add Dashboard and Account links for signed-in people." }] },
       {
@@ -182,12 +182,15 @@ const docs: ComponentDoc[] = [
         items: [
           { name: "credit", type: "HostingCredit", required: true, description: "From lib/hostingCredit: { enabled: false } hides the \"Hosted on\" credit." },
           { name: "poweredBy", type: "boolean", default: "false", description: "SiteFooterCredit only. Adds the small \"Powered by Yuyu\" credit, which stays when an instance has custom branding." },
+          { name: "sourceCodeUrl", type: "string", default: "GITHUB_URL", description: "EventFooterLinks only. Where the \"Source code\" link points." },
         ],
       },
     ],
     notes: [
       "The \"Hosted on\" credit lives in the footers, never in the top nav. It is an instance setting (Super admin → Settings → Hosting credit): hidden, another provider, or the default IdliStack credit, read from the HostingCredit context.",
       "EmbedCredit renders inside the organiser's iframe and opens Yuyu in a new tab.",
+      "SiteFooter and EventFooter link \"Source code\" (opening in a new tab) to the address from useSourceCodeUrl: the root layout passes the instance's SOURCE_CODE_URL to SourceCodeUrlProvider, and without a provider it is the official repository. The AGPL requires every deployment to offer its source.",
+      "EventFooter's left side is EventFooterBrand: \"Free event, powered by Yuyu\" with an 18px DotMark, then \"Built by Abhiram\". Its links are Privacy, Terms, Source code and, when enabled, the hosting credit.",
     ],
     related: ["site-header", "event-context-header", "dot-mark"],
   },
@@ -229,7 +232,8 @@ const docs: ComponentDoc[] = [
     notes: [
       "The shell sizes itself with min-h-dvh and a sticky h-dvh sidebar, so it fills the viewport. The gallery contains it in a fixed-height scroll box and overrides those heights.",
       "The current organisation is read from the URL (/dashboard/<slug>/...); on /dashboard it shows the organisation list instead.",
-      "Settings and Event groups are for OWNER and ADMIN. Series and Members are hidden from COLLABORATOR.",
+      "Event groups, Analytics and Settings are for OWNER and ADMIN. Series and Members are hidden from COLLABORATOR.",
+      "The account menu holds Account settings, Help and guide, Source code (new tab, from useSourceCodeUrl), the colour-mode switch and Sign out. Truncated names in the sidebar and menus carry a title with the full text.",
       "ShellUser and ShellOrganisation are types from lib/appShell.",
     ],
     related: ["site-header", "color-mode-toggle"],
