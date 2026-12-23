@@ -1,63 +1,96 @@
 # Background jobs
 
-Yuyu has no separate worker service. Every Node.js app process starts a one-minute in-process scheduler that sends queued email from the `OutboxMessage` table, delivers organisation webhooks from `WebhookDelivery`, purges expired operational rows and records a heartbeat. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending.
+Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
 
 ## Key files
 
 | Path | Role |
 | --- | --- |
 | `instrumentation.ts` | Calls `startOutboxWorker()` once per Node.js process |
-| `lib/outboxWorker.ts` | `startOutboxWorker`, `runOutboxScheduler`, `drainOutbox`; batch and budget constants |
-| `lib/outbox.ts` | `enqueue*` helpers, `deliverOutboxBatchWithCount`, kind dispatch, retries, `BULK_OUTBOX_KINDS`, `OUTBOX_KINDS_ADDED_AFTER_1_0` |
-| `lib/webhooks/delivery.ts` | `deliverWebhookBatch`, claim with `FOR UPDATE SKIP LOCKED`, retry schedule, auto-disable |
+| `lib/outboxWorker.ts` | `startOutboxWorker`, `runOutboxScheduler`, `runWebhookPass`, `drainOutbox`; batch and time budget constants |
+| `lib/outbox.ts` | `enqueue*` helpers, `deliverOutboxBatchWithCount`, due-message ordering, kind dispatch, retries, `ACCOUNT_OUTBOX_KINDS`, `BULK_OUTBOX_KINDS`, `OUTBOX_KINDS_ADDED_AFTER_1_0`, guest confirmation spreading |
+| `lib/email/sendRate.ts` | The send rate (database, environment or default), the shared per-minute budget, `isSmtpErrorBeforeMessage` |
+| `lib/email/transporter.ts` | `withPooledEmailTransport`: one SMTP login and connection per pass |
+| `lib/deliveryTurn.ts` | `markOrganisationsServed`: fair turns between organisations for email and webhooks |
+| `lib/webhooks/delivery.ts` | `deliverWebhookBatch`, claim with `FOR UPDATE SKIP LOCKED`, turns, retry schedule, slow replies, auto-disable |
 | `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
+| `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
-| `lib/email/transporter.ts` | Nodemailer transport, deliberately built per message |
 
 ## How it works
 
-### One scheduler pass
+### The workers
 
 ```mermaid
 sequenceDiagram
-  participant T as Worker timer or POST /api/internal/outbox
+  participant T as Email timer or POST /api/internal/outbox
   participant S as runOutboxScheduler
   participant O as OutboxMessage
-  participant W as WebhookDelivery
+  participant R as Redis send budget
   participant DB as Retention and heartbeat
+  participant WT as Webhook timer
+  participant W as WebhookDelivery
   T->>S: tick (skipped if a pass is still running)
   S->>DB: recordOutboxSchedulerStarted
-  S->>O: drainOutbox, one batch of up to 20
-  S->>W: deliverWebhookBatch, up to 25 (errors never fail the pass)
+  S->>O: drainOutbox over one pooled SMTP connection
+  S->>R: take one send from this minute's allowance per claimed message
   S->>DB: purgeExpiredOperationalData
   S->>DB: recordOutboxSchedulerSuccess or Failure
+  WT->>W: runWebhookPass, up to 25, 5 at a time (never fails the email pass)
 ```
 
-`startOutboxWorker()` keeps its state on `globalThis.__yuyuOutboxWorker`, so dev HMR and duplicate module copies never start a second timer. It ticks immediately and then every 60 seconds (`setInterval(...).unref()`), skipping a tick while the previous pass is still running. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
+`startOutboxWorker()` keeps its state on `globalThis.__yuyuOutboxWorker`, so dev HMR and duplicate module copies never start a second set of timers. It runs both passes immediately and then every 60 seconds (`setInterval(...).unref()`):
+
+- The **email timer** calls `runOutboxScheduler({ webhooks: false })` and skips a tick while the previous pass is still running.
+- The **webhook timer** calls `runWebhookPass()`. Only one webhook pass runs per process: a second caller shares the running pass (`globalThis.__yuyuWebhookPass`). Slow receivers can take most of a minute, so webhooks never delay email or the next email pass.
+
+`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
 
 ### Email outbox
 
-**Enqueue.** Use the typed helpers in `lib/outbox.ts` (`enqueueRsvpStatusNotification`, `enqueueEventBroadcastRecipients`, `enqueueTeamCreated`, `enqueuePasswordReset` and so on). Each takes a Prisma client or transaction client and writes one row with a `kind` and a JSON `payload`. Call them inside the transaction that makes the change, so the email exists exactly when the change commits.
+**Enqueue.** Use the typed helpers in `lib/outbox.ts` (`enqueueRsvpStatusNotification`, `enqueueEventBroadcastRecipients`, `enqueueGroupBooking`, `enqueuePasswordReset`, `enqueueMfaLockoutNotice` and so on). Each takes a Prisma client or transaction client and writes one row with a `kind`, a JSON `payload` and, for organisation mail, `organisationId`. Call them inside the transaction that makes the change, so the email exists exactly when the change commits.
 
-**Drain.** `drainOutbox` calls `deliverOutboxBatchWithCount(OUTBOX_DRAIN_BATCH)` and stops when the queue is empty, after `OUTBOX_DRAIN_MAX_BATCHES` batches, when a whole batch failed, or after `OUTBOX_DRAIN_BUDGET_MS`. The current values are 20 per batch and 1 batch per pass, so about 20 emails a minute per scheduler. That rate is deliberate: each message opens its own SMTP login, and faster draining made Gmail and Google Workspace refuse logins (`docs/DECISIONS.md`, 2026-11-03).
+**Send rate.** The rate is emails per minute across every replica and scheduler: **Super admin → Settings → SMTP → Sending rate** (`InstanceSetting.emailSendRatePerMinute`, 1 to 600), else `EMAIL_SEND_RATE_PER_MINUTE`, else 20. `createSendBudget` counts sends per clock minute in Redis (`yuyu:outbox:sent:<minute>`). If Redis fails mid-pass, that pass falls back to a local allowance of at most 20 a minute, so an outage never stops password resets and never sends faster than the historical rate per process. Within a pass, sends are spaced evenly (`sendSpacingMs`, at most one second apart). The super-admin **Deliver now** action follows the same rate. The decision record is in `docs/DECISIONS.md` (2026-12-22).
+
+**Drain.** `drainOutbox` runs inside `withPooledEmailTransport`, so each pass logs in to SMTP once and sends over one pooled connection. It claims batches of up to `min(rate, 100)` and stops when nothing more is due, the minute's allowance is spent, `OUTBOX_DRAIN_BUDGET_MS` (40 seconds) has passed, the SMTP login or connection failed, or a whole batch failed.
+
+**Which message goes next.** `dueMessages` orders due `PENDING` rows like this:
+
+1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`). A burst of sign-up confirmations never delays someone signing in.
+2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for guests' own sign-up confirmations and `registration-sign-in` notices, 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
+3. **Rows are ordered by turn, then tier, then the organisation served least recently** (`DeliveryTurn`, queue `email`), then age. So every organisation's first message goes before anyone's second, and within one turn a transactional message from a recently served organisation still goes before a bulk message from one served less recently. Least-recently-served decides only between messages of the same turn and tier, which is how every organisation is still reached within a few batches when there are more than one batch holds.
+
+One organisation's backlog, such as a flood of anonymous sign-ups to one public event or a large broadcast, therefore only delays that organisation's own mail.
+
+**Guest confirmation spreading.** Past 300 guests' own sign-ups (`RSVP.guestSelfSignUp`) on one event or occurrence in an hour, their confirmation emails get a later `availableAt`, spread at that hourly pace and never later than 30 minutes before the event starts, with one warning alert. Guests get their ticket only by email, so `guestTicketEmailDelayed` lets the form say the email may take a while. It answers the same for every address. Organiser adds, imports, pass and crew registrations never count.
 
 **Inside a batch:**
 
 1. Return stale claims (`PROCESSING` with `lockedAt` older than 15 minutes) to `PENDING`.
-2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
-3. Select due rows, oldest first, **transactional kinds before `BULK_OUTBOX_KINDS`** (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). A 10,000-recipient broadcast never delays a password reset.
-4. Claim each row with `updateMany({ where: { id, status: PENDING }, data: { status: PROCESSING, lockedAt, attempts: +1 } })`. If the count is not 1, another worker has it.
-5. Dispatch on `kind`. Most kinds re-read current state and drop the message if it no longer applies. Examples: an RSVP whose status changed, a team whose management token was regenerated, or an attendance link that was rotated.
-6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, and `rsvp-status` with a ticket token) are **deleted**. Others become `SENT`.
-7. On failure, retry after `2^attempts` minutes, capped at 60 minutes (8 minutes for `password-reset` and `email-verification`, whose links expire after an hour). The failure is terminal after 8 attempts or on `PermanentOutboxError`. Terminal capability rows are deleted. `lastError` stores only a normalised error class. An ops alert is raised either way.
+2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
+3. Claim each row with `updateMany({ where: { id, status: PENDING }, data: { status: PROCESSING, lockedAt, attempts: +1 } })`. If the count is not 1, another worker has it, and no allowance is used.
+4. **Then** take one send from the minute's allowance. If it is spent, hand the message back unchanged (same `attempts`) and end the batch. Record the organisation's turn in `DeliveryTurn` (not for account kinds).
+5. Dispatch on `kind`. Most kinds re-read current state and drop the message if it no longer applies: an RSVP whose status changed, a recipient who is no longer one of the registration's addresses (an organiser corrected it), a team whose management token was regenerated, or an attendance link that was rotated.
+6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, and `rsvp-status` with a ticket token) are **deleted**. Others become `SENT`.
+7. On failure:
+   - An SMTP failure that certainly happened **before the message** (login, never connected, greeting or hello refused, setup timeouts; `isSmtpErrorBeforeMessage`) returns the message to the queue without using a retry, raises one "Email delivery paused" alert, and ends the pass.
+   - Any other failure uses a retry: after `2^attempts` minutes, capped at 60 minutes (8 minutes for `password-reset` and `email-verification`, whose links expire after an hour). A connection reset, timeout or 421 while the message was being sent also ends the pass. So a message that itself breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit.
+   - The failure is terminal after 8 attempts or on `PermanentOutboxError`. Terminal capability rows are deleted. `lastError` stores only a normalised error class. An ops alert is raised either way.
 
-Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry after a lost acknowledgement is recognisable as the same message.
+Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry after a lost acknowledgement is recognisable as the same message. A repeated broadcast submission is caught earlier, at enqueue: `EventBroadcast.idempotencyKey` is unique per event and sender.
 
 ### Webhook delivery
 
-`deliverWebhookBatch()` claims up to 25 `PENDING` rows whose `nextAttemptAt` is due, with `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED)`, and finishes each under its `lockedAt` lease. Requests time out after 10 seconds (`WEBHOOK_TIMEOUT_MS`). Retries follow `WEBHOOK_RETRY_DELAYS_MS` (1 minute up to 12 hours) with ±20% jitter, up to `WEBHOOK_MAX_ATTEMPTS = 8`. An endpoint is switched off after `WEBHOOK_AUTO_DISABLE_AFTER = 20` consecutive failures. Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
+`deliverWebhookBatch()` claims up to 25 `PENDING` rows whose `nextAttemptAt` is due, with `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED)`, and finishes each under its `lockedAt` lease, 5 at a time. Like email, the claim **takes turns between organisations**: every organisation's oldest due row, then every one's second, with the organisation served least recently first (`DeliveryTurn`, queue `webhook`). One organisation's backlog or slow receiver cannot hold back another's deliveries.
+
+- Requests time out after 10 seconds (`WEBHOOK_TIMEOUT_MS`).
+- A 2xx answer slower than 5 seconds (`WEBHOOK_SLOW_SUCCESS_MS`, measured after the request was sent) is kept as delivered and not retried, but the log marks it "Slow reply" and it counts as a failure towards automatic disabling.
+- Retries follow `WEBHOOK_RETRY_DELAYS_MS` (1 minute up to 12 hours) with ±20% jitter, up to `WEBHOOK_MAX_ATTEMPTS = 8`.
+- An endpoint is switched off after `WEBHOOK_AUTO_DISABLE_AFTER = 20` consecutive failures or slow replies.
+
+Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 
 ### Retention
 
@@ -66,15 +99,18 @@ Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry 
 | Rows | Rule |
 | --- | --- |
 | `VerificationToken` | `expires < now` |
-| `Session` | `expires < now` |
+| `Session` | `expires < now` (the fixed end of a web sign-in) |
 | `OrganisationInvite`, `EventCollaboratorInvite` | Unused and expired |
 | `RsvpDeletionUndo` | `expiresAt < now` |
 | `OutboxMessage` `SENT` | `sentAt` older than `OUTBOX_RETENTION_DAYS` (default 30, clamped 1–365) |
 | `OutboxMessage` `FAILED` | `createdAt` older than the same window |
+| `MobileRefreshTokenHistory` | Its session is revoked or past its refresh expiry, or the row was rotated away more than 60 days ago (the refresh-token lifetime) |
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
 
-It never deletes business or audit data.
+After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing references and that are more than a day old. It runs at most hourly per process, 200 keys at a time, and its failure never fails the pass. Replacing or clearing an image also releases the old file right after the save (`releaseUploads`), and deleting an organisation deletes its files (`purgeOrganisationUploads`). A file still referenced anywhere is kept. This is why the app's storage credentials need delete permission.
+
+Retention never deletes business or audit data.
 
 ### External trigger
 
@@ -84,17 +120,20 @@ It never deletes business or audit data.
 
 - **Never send email or call webhooks from a request path.** Enqueue an outbox row in the transaction, or call `emitWebhookEvent` after commit.
 - **Every state change on a claimed row is guarded by `status: PROCESSING` and the same `lockedAt`.** That is what makes overlapping passes safe. `OutboxMessage_state_shape` enforces the column shape.
+- **The send allowance is taken only after a claim succeeds**, and a message handed back for lack of allowance keeps its `attempts`.
+- **Set `organisationId` on organisation mail** so it takes its turn. Account kinds go first regardless.
 - **Capability payloads (tokens, links) are deleted after delivery, expiry or terminal failure.** Add new capability kinds to `containsCapability`.
-- **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`.**
+- **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`. Kinds that let someone into an account belong in `ACCOUNT_OUTBOX_KINDS`.**
 - **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_0`** (or its successor). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
 - **Hackathon emails and attendance confirmation are never sent automatically.** The scheduler knows nothing about attendance checks, and an integration test asserts that running it creates none.
-- **A webhook failure never fails the email pass**, and heartbeat failures never stop delivery.
-- **Don't raise the drain rate** without the pooled-SMTP work described in `docs/DECISIONS.md`.
+- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery.
+- **Change the send rate through the setting**, not by editing the drain loop. Gmail and Google Workspace refuse logins when mail is sent too fast with one login per message (`docs/DECISIONS.md`, 2026-11-03); the pooled connection is what makes higher rates possible.
 
 ## Making changes
 
-- **New email kind:** follow [Add an email](/guides/add-an-email). In short: add a payload type and `enqueue…` helper in `lib/outbox.ts`, a payload guard (`as…Payload`), a branch in the dispatch that re-validates current state, the bulk, capability and version-compat lists as needed, and tests in `tests/unit/outbox.test.ts`.
+- **New email kind:** follow [Add an email](/guides/add-an-email). In short: add a payload type and `enqueue…` helper in `lib/outbox.ts` that sets `organisationId` when there is one, a payload guard (`as…Payload`), a branch in the dispatch that re-validates current state, the account, bulk, capability and version-compat lists as needed, and tests in `tests/unit/outbox.test.ts`.
 - **New retention rule:** add a `deleteMany` to the transaction in `lib/retention.ts`, return its count, and extend `tests/unit/retention.test.ts`.
+- **New image column:** add it to `IMAGE_COLUMNS` in `lib/uploadCleanup.ts`, or the sweep will delete files it still uses, and call `releaseUploads` after saving a replacement.
 - **New webhook event:** see [Add a webhook event](/guides/add-a-webhook-event).
 
 ## Testing
@@ -102,14 +141,16 @@ It never deletes business or audit data.
 | What | File |
 | --- | --- |
 | Outbox dispatch, retries, ordering | `tests/unit/outbox.test.ts`, `tests/unit/team-outbox.test.ts`, `tests/unit/judging-outbox.test.ts` |
-| Worker and drain loop | `tests/unit/outbox-worker.test.ts` |
-| Retention | `tests/unit/retention.test.ts` |
+| Worker, drain loop and send rate | `tests/unit/outbox-worker.test.ts`, `tests/unit/email-send-rate.test.ts`, `tests/integration/outbox-send-rate.db.test.ts` |
+| Fair turns | `tests/integration/outbox-fairness.db.test.ts`, `tests/integration/webhook-fairness.db.test.ts` |
+| Retention and uploads | `tests/unit/retention.test.ts`, `tests/unit/upload-cleanup.test.ts`, `tests/integration/upload-cleanup.db.test.ts` |
 | Internal and health routes | `tests/unit/operations-routes.test.ts` |
-| Webhook queue on PostgreSQL | `tests/integration/webhooks.db.test.ts` |
+| Webhook queue | `tests/unit/webhooks.test.ts`, `tests/integration/webhooks.db.test.ts` |
+| Broadcast idempotency | `tests/integration/broadcast-idempotency.db.test.ts` |
 | No automatic attendance sends | `tests/integration/attendance-check.db.test.ts` |
 
 ```bash
-npx vitest run tests/unit/outbox.test.ts tests/unit/outbox-worker.test.ts tests/unit/retention.test.ts
+npx vitest run tests/unit/outbox.test.ts tests/unit/outbox-worker.test.ts tests/unit/email-send-rate.test.ts tests/unit/retention.test.ts
 npm run test:integration
 ```
 

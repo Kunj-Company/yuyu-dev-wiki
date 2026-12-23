@@ -1,6 +1,6 @@
 # Permissions
 
-`Organisation` is Yuyu's tenant boundary. Access is decided on the server from three inputs: the user's `Membership` role in the organisation (`OWNER`, `ADMIN`, `MEMBER`), any `EventCollaborator` grant they hold on one event or series (exact `EventPermission` values), and, separately, the instance-wide super-admin identity. This page lists the helper functions you call to enforce that, says when to use each, and explains how the dashboard's capability object keeps the UI in step with the server. The full control-by-control matrix lives in the handbook's `docs/PERMISSIONS.md`.
+`Organisation` is Yuyu's tenant boundary. Access is decided on the server from three inputs: the user's `Membership` role in the organisation (`OWNER`, `ADMIN`, `MEMBER`), any `EventCollaborator` grant they hold on one event or series (exact `EventPermission` values), and, separately, the instance-wide super-admin identity. This page lists the helper functions you call to enforce that, says when to use each, explains how the dashboard's capability object keeps the UI in step with the server, and how grants and invites follow changes to membership. The full control-by-control matrix lives in the handbook's `docs/PERMISSIONS.md`.
 
 ## Key files
 
@@ -11,6 +11,9 @@
 | `lib/dashboardGuards.ts` | `cache()`d guards awaited by dashboard layouts (real 404s) |
 | `lib/eventDashboard/capabilities.ts` | `eventCapabilities` and `seriesCapabilities`: what the dashboard shows |
 | `lib/eventDashboard/context.ts` | `loadEventDashboard`: resolves access and computes capabilities |
+| `lib/dashboardAttendeeScope.ts` | Which attendee data the dashboard home and organisation overview show, per event |
+| `lib/memberInviteCleanup.ts` | Revokes invites and co-organiser grants when membership changes; `lockUserRow` |
+| `lib/inviteAcceptance.ts`, `lib/organisationInviteToken.ts` | Accepting organisation and co-organiser invites; hashed organisation invite tokens |
 | `lib/judgingPermissions.ts`, `lib/judgingAccess.ts` | `JUDGE` rules and judging context resolvers |
 | `lib/core/teams.ts` | `resolveOrganiserEvent` (registration-manager context for teams and crew) |
 | `lib/mobile/permissions.ts` | `eventPermissionsFor`: mobile UI flags |
@@ -24,11 +27,19 @@
 | --- | --- |
 | `OWNER` | Everything in the organisation, plus members (`canManageMembers`), deleting the organisation (`canDeleteOrg`) and API clients |
 | `ADMIN` | Everything event-related: create, edit, publish, emails, feedback, reports, collaborators, webhooks |
-| `MEMBER` | Opens every event dashboard read-only; acts on an event only through a grant |
-| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only `JUDGE` |
+| `MEMBER` | Opens every event dashboard read-only; sees attendee data (guest lists, numbers, names) and acts on an event only through a grant |
+| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only `JUDGE`. A member who also holds a grant gets the grant |
 | Super-admin | Instance area only: verified email equal to `SUPER_ADMIN_EMAIL`, plus a TOTP step-up ([Auth and sessions](/architecture/auth-and-sessions#super-admin-step-up)) |
 
-A grant never implies another, and no grant reaches organisation-level operations (publishing, the Details form, emails, short links, collaborators and so on).
+A grant never implies another, and no grant reaches organisation-level operations (publishing, the Details form, emails, short links, collaborators, event groups and so on).
+
+Some grants reach further than their name suggests, so grant them with care:
+
+- **`CHECK_IN` reads the whole guest list.** Desk search covers every registration (any status, including pending and declined), and the offline roster holds every confirmed, waitlisted and pending registration with its registration answers. Roster rows carry `ticketTokenHash` and `passScanCodeHash`. The web offline desk (roster v5) receives no raw ticket or pass codes; the mobile roster still carries the raw values, deprecated since mobile contract 1.4.0. `CHECK_IN` also covers **Check in all** for one event-group booking (`checkInBookingForUser`) and adding walk-ins while there is room (`admitWalkInForUser`).
+- **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** owner/admin or `MANAGE_REGISTRATIONS` on the event. `admitWalkIn` (`lib/core/walkInEntry.ts`) re-reads the role and grant under the `Event` row lock, so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`.
+- **Per-day check-in** (**Separate check-in for each day** and **New day starts at**) is an `EDIT_DETAILS` setting (`setDailyCheckInForUser` in `lib/core/checkInDays.ts`, under the `Event` row lock, audited as `EVENT_DAILY_CHECK_IN_UPDATED`).
+- **Walk-in entry mode, places held for walk-ins and the door-station walk-in switches** change who can register and how many places are free, so they are owner/admin only (`setEntryModeForUser` and `setStationWalkInsForUser` in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
+- **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents` (`app/actions/event-groups.ts`).
 
 ### Organisation helpers (`lib/permissions.ts`)
 
@@ -114,6 +125,30 @@ All are wrapped in React `cache()`, so the page's own identical check is dedupli
 
 The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant, { submissionsEnabled })`. One deliberate difference is that `manageRegistrations` stays admin-only in the mobile contract, while the shared RSVP cores accept the `MANAGE_REGISTRATIONS` grant.
 
+### Dashboard home and organisation overview
+
+`/dashboard` and `/dashboard/:orgSlug` list every event and series of the organisations the person belongs to, but attendee data on them follows the event dashboard rule per event. `buildAttendeeScope` in `lib/dashboardAttendeeScope.ts` is built on `eventCapabilities` and `seriesCapabilities`, so the two pages cannot drift from the event dashboard, and the queries are scoped so data the person may not see is never loaded:
+
+| Data | Who sees it |
+| --- | --- |
+| Registration numbers, fill meters, sign-up activity and attendee names | Owner/admin, or `MANAGE_REGISTRATIONS` on that event or series (`canManageRegistrations`) |
+| Check-in counts, arrivals and the names at the door | The above, or `CHECK_IN` on that event (`canCheckIn`) |
+| Who sent feedback | Owner/admin only (`canViewFeedbackResponses`) |
+| Programme ("On stage now/next") | Everyone who can see the event |
+| Needs you (pending approvals, drafts), management links | Owner/admin |
+
+A plain `MEMBER` without a grant sees events without attendee names or numbers. Stats count only over the events the person may see, and show "—" when there are none.
+
+### Grants and invites follow membership
+
+Access changes take effect in the same transaction as the change that causes them. Removal, leaving and co-organiser invite acceptance all lock the affected `User` row first (`lockUserRow` in `lib/memberInviteCleanup.ts`), so an acceptance racing a removal either commits first (and its grant is then removed) or finds the invites gone.
+
+- **Removing a member or a member leaving** deletes their `EventCollaborator` grants on the organisation's events and series and unused co-organiser invites addressed to their email there (`removeCoOrganiserAccess`; the count is recorded in the audit metadata as `coOrganiserGrantsRemoved`). The remove dialog says how many co-organiser roles end.
+- **Removing, demoting to member, or the leaving of an owner or admin** deletes the unused organisation invite links and co-organiser invites they created (`revokeInvitesCreatedBy`; the count is recorded in the audit metadata as `invitesRevoked`).
+- **Revoking or changing a co-organiser grant** deletes unused invites for that person on that event or series. A new invite replaces earlier unused ones for the same email and target, and accepting one retires the others (`retireCollaboratorInvites`).
+- **Acceptance refuses an invite created before the grant's last change** (`EventCollaborator.updatedAt`), so an older invite can neither restore revoked access nor widen narrowed grants. It compares the invite's email with the signed-in account's email.
+- **Organisation invite links are stored hashed.** Only a SHA-256 digest is kept (`OrganisationInvite.tokenHash`, `lib/organisationInviteToken.ts`). The link is shown once, when it is created, and the Members page lists open links without URLs. The legacy `token` column holds a `hashed:` placeholder until a later release drops it.
+
 ## Invariants
 
 - **Resolve the organisation from the slug (or the machine credential), never from a client-supplied organisation id**, then re-read every target with an `organisationId` predicate. A foreign id must behave like an unknown one.
@@ -122,6 +157,8 @@ The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant,
 - **Standalone grants never reach a series, and series grants never reach a standalone event.** `canAccessEvent` takes exactly one target.
 - **Refusals on dashboard pages are real HTTP statuses** (404, or 307 to `/dashboard`, the organisation or sign-in). Put any new `loading.tsx` below a guard layout. `tests/unit/dashboard-loading-boundaries.test.ts` checks this.
 - **Saved views are not grants.** A view only selects filters; the list's own check runs first.
+- **Attendee data is scoped in the query, not hidden in the UI.** The dashboard home and organisation overview load only what `lib/dashboardAttendeeScope.ts` allows.
+- **A membership change and the grants and invites it ends commit together**, after locking the person's `User` row.
 - **Super-admin is not an organisation role.** Every super-admin page calls `requireSuperAdminMfa()` itself.
 
 ## Making changes
@@ -139,6 +176,9 @@ The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant,
 | Judging roles | `tests/unit/judging-permissions.test.ts` |
 | Loading boundaries | `tests/unit/dashboard-loading-boundaries.test.ts` |
 | Super-admin | `tests/unit/super-admin-permissions.test.ts`, `tests/unit/super-admin-page-guards.test.ts` |
+| Dashboard home scope | `tests/unit/dashboard-attendee-scope.test.ts`, `tests/integration/dashboard-member-scope.db.test.ts`, `tests/integration/dashboard-member-guest-data.db.test.ts` |
+| Grants and invites after membership changes | `tests/integration/access-after-removal.db.test.ts`, `tests/integration/member-invite-cleanup.db.test.ts`, `tests/integration/collaborator-stale-invites.db.test.ts`, `tests/integration/org-invite-token-hash.db.test.ts` |
+| Walk-in permissions | `tests/unit/walk-in-rules.test.ts`, `tests/integration/walk-in-entry.db.test.ts` |
 | Help audiences | `tests/unit/help-access.test.ts` |
 
 ```bash
