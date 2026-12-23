@@ -159,7 +159,7 @@ WHERE status = 'FAILED' AND "lastError" LIKE '%PermanentOutboxError%' AND "creat
 GROUP BY kind;
 ```
 
-Super admin, Email shows the queue by kind. After an outage or an overlap during a rolling update, use **Retry failed email** in Super admin. It requeues only failures from the last 7 days, so stale broadcasts are not resent.
+Super admin, Email shows the queue by kind. After an outage or an overlap during a rolling update, use **Retry failed email (last 7 days)** in Super admin → Operations. It requeues only failures from the last 7 days, so stale broadcasts are not resent.
 
 Retention: sent and failed non-capability outbox rows are purged after `OUTBOX_RETENTION_DAYS` (default 30). Rows carrying tokens or links are deleted right after delivery, expiry or terminal failure. The retention sweep also deletes unused uploads older than a day (hourly, 200 at a time) and a deleted organisation's files, which needs delete permission on the bucket.
 
@@ -200,7 +200,7 @@ When enabled, each app process posts:
 - outbox email delivery failures with the SMTP error code, and failed scheduler runs
 - browser crashes caught by the app's error boundaries, through `POST /api/client-errors`
 - an *Instance started* note whenever a process boots, which marks deploys and restarts
-- at each start: a warning when the super-admin account has no authenticator, and an error when the server runs in the CI test mode outside a GitHub Actions runner
+- at each start: an error when the server runs in the CI test mode outside a GitHub Actions runner, and (only with **Include warnings** on, because it is a warning) a note when the super-admin account has no authenticator
 - a door station locked after too many wrong PINs, and the guest-confirmation pacing warning
 
 Behaviour to know (`lib/opsAlerts.ts`):
@@ -292,7 +292,7 @@ WHERE datname = current_database() AND xact_start IS NOT NULL
 ORDER BY xact_start;
 ```
 
-Run the migrator with a lock timeout on **the migrator's** `DATABASE_URL` only, for example `…?sslmode=require&sslaccept=strict&options=-c%20lock_timeout%3D5s`. On Docker use a separate env file for the migrator. On Helm (chart 0.2.0) point `migration.existingSecret` at a Secret holding only that URL. See [Kubernetes with Helm](/deploy/kubernetes#a-lock-timeout-for-the-migration-only).
+Run the migrator with a lock timeout on **the migrator's** `DATABASE_URL` only, for example `…?sslmode=require&sslaccept=strict&options=-c%20lock_timeout%3D5s`. On Docker use a separate env file for the migrator. On Helm (chart 0.2.0) point `migration.existingSecret` at a Secret of the Job's own holding that URL, plus `MFA_ENCRYPTION_KEY` (the runtime value) when `migration.checkInstanceSecrets` is true. See [Kubernetes with Helm](/deploy/kubernetes#a-lock-timeout-for-the-migration-only).
 
 If a migration fails with `lock timeout`, it rolled back as a whole. Find and end the blocker, mark the migration, and run again:
 
@@ -307,7 +307,7 @@ New migrations must sort after every existing one. CI enforces this (`scripts/ch
 
 ### Old and new side by side
 
-An older release's outbox worker marks email kinds it does not know as `FAILED` with `PermanentOutboxError`. For releases that introduce new kinds, do not run the two together: stop the old Docker container before the new one serves traffic, or use `Recreate` on Helm. As a safety net the new release requeues such rows once, if created in the last 7 days (`OUTBOX_KINDS_ADDED_AFTER_1_0` in `lib/outbox.ts`). Afterwards check Super admin, Email for `FAILED` rows of the new kinds and use **Retry failed email**.
+An older release's outbox worker marks email kinds it does not know as `FAILED` with `PermanentOutboxError`. For releases that introduce new kinds, do not run the two together: stop the old Docker container before the new one serves traffic, or use `Recreate` on Helm. As a safety net the new release requeues such rows once, if created in the last 7 days (`OUTBOX_KINDS_ADDED_AFTER_1_0` in `lib/outbox.ts`). Afterwards check Super admin, Email for `FAILED` rows of the new kinds and use **Retry failed email (last 7 days)** in Super admin → Operations.
 
 ### Rollback paths
 
@@ -320,7 +320,7 @@ SELECT count(*) FROM "EventPageSection" WHERE type = 'CREW';
 SELECT count(*) FROM "EventCollaborator" WHERE 'JUDGE' = ANY(permissions);
 ```
 
-Read the release notes for the equivalent checks on other releases. The December release's are below.
+When both are 0, stop the new release and start the recorded previous image. Read the release notes for the equivalent checks on other releases. The December release's are below.
 
 **Restore the backup** once data the old release cannot read exists. This discards everything written since the backup:
 
@@ -388,6 +388,8 @@ On a large instance follow the [lock checklist](#locks): end long transactions a
     node scripts/clear-invalid-upload-urls.mjs --apply  # clear them
   ```
 
+  When `DATABASE_URL` uses `sslcert`, add the same CA `--volume` as for the migrator ([Docker](/deploy/docker#_4-back-up-then-migrate)).
+
 - **Optional:** the outbox organisation backfill in `docs/PRODUCTION_RELEASE.md` for email queued before the deploy, and the read-only query in `docs/production-operations.md` that lists people holding two registrations for one event (they are not merged).
 - **Super-admin MFA.** Enrol the super-admin account in an authenticator if the new warning appears.
 - **Monitoring** that read `uptimeMs` from `/api/health` loses it.
@@ -400,7 +402,7 @@ On a large instance follow the [lock checklist](#locks): end long transactions a
 
 ### Tell organisers and users
 
-From the changelog: everyone signs in again once; the email confirmation page asks for the password; guests registering without an account see "Check your email." instead of their ticket; new sign-ups queue behind an existing waitlist until the organiser promotes; group bookings over 40 registrations must be split; station search needs a name or a whole email; removing a member ends their co-organiser roles; organisation invite links are shown only once; members without a grant see no attendee names on the dashboard home; hackathon entries lock when judging opens; certificates requested by typed email arrive as an emailed link; invite-only feedback needs sign-in or the personal link; replaced images' old URLs stop working; webhook and SMTP server changes need a recent sign-in or the saved secret again; report downloads are limited to 10 an hour.
+From the changelog's upgrade note 14: everyone signs in again once; the email confirmation page asks for the password; guests registering without an account see "Check your email." instead of their ticket; new sign-ups queue behind an existing waitlist until the organiser promotes; group bookings over 40 registrations must be split; station search needs a name or a whole email, and the station overrides the waitlist only with **Door station can add walk-ins when full**; removing a member ends their co-organiser roles, and a changed or revoked co-organiser needs a fresh invite; organisation invite links are shown only once; members without a grant see no attendee names on the dashboard home; hackathon entries lock when judging opens; series running-order delays set before this release stop showing, and series schedule items saved earlier may need re-entering; certificates requested by typed email arrive as an emailed link; invite-only feedback needs sign-in or the personal link; replaced images' old URLs stop working; webhook changes and SMTP server changes need a recent sign-in or the saved secret again; webhook receivers that keep answering after more than 5 seconds are turned off after 20 such answers; report downloads are limited to 10 an hour; alert messages now show their details as inline code.
 
 ## Incident basics
 

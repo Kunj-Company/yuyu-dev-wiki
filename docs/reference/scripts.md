@@ -75,7 +75,7 @@ Prerequisites for `db:backup` and `db:restore`: Node.js 22.12 or later, PostgreS
 
 | File | Purpose |
 | --- | --- |
-| `local.sh` | macOS helper: `./local.sh` with `start`, `stop`, `restart` or `status`. Starts Homebrew PostgreSQL, runs `npm ci` if `node_modules` is missing, `npx prisma generate`, `npx prisma migrate deploy`, then `npm run dev`. `stop` ends only the process listening on port 3000. Prefer the Docker and `db:migrate` path in [Local setup](/start/local-setup) |
+| `local.sh` | macOS helper: `./local.sh` with `start`, `stop`, `restart` or `status`. Starts Homebrew PostgreSQL, runs `npm ci` if `node_modules` is missing, `npx prisma generate`, `npx prisma migrate deploy`, then `npm run dev`. `stop` ends `next dev` processes found with `pgrep`, then whatever still listens on port 3000, then stops the Homebrew PostgreSQL service. Prefer the Docker and `db:migrate` path in [Local setup](/start/local-setup) |
 | `tests/perf/seed-large-event.mts` | Fills an empty database whose name contains `load` or `perf` with a large hackathon and 20 smaller events: `PERF_DATABASE_URL=... node tests/perf/seed-large-event.mts`. See `docs/PERFORMANCE.md` |
 
 ## Further reading

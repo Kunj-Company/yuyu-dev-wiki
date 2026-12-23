@@ -95,7 +95,7 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 | `npm run production:check` fails locally | It reads only the process environment and requires production values | Expected. Run it with the production environment exported |
 | `CI=true with ALLOW_INSECURE_PRODUCTION_TESTS=1 is the insecure test mode ...` from `production:check` | The CI test mode is refused without its flag | In a test run, use `npm run production:check -- --allow-insecure-test-mode`, as the Quality gate does. On a deployment, remove both variables |
 | `<name>: sorts before <newest>, the newest migration on the base branch. Rename it with a later timestamp.` in `CI` | `scripts/check-migration-order.mjs`: `prisma migrate dev` named the migration with today's time, which sorts before migrations dated in the future | Rename the directory with a timestamp after the newest existing migration. Never rename or remove a migration that is already on `main` |
-| `tests/unit/certificate-template.test.ts` or the attendance-check outbox tests fail once, then pass | Known to be timing-sensitive under load (see [Testing](/reference/testing#flaky-tests)) | Re-run alone. A failure that repeats is real |
+| A suite fails once, then passes | Timing under load, or another run sharing the database (see [Testing](/reference/testing#flaky-tests)) | Re-run it alone. A failure that repeats is real |
 | A guard test such as `ci-workflow-hardening`, `container-image-hardening`, `helm-chart-hardening` or `reserved-slugs` fails | Your change broke a structural rule: an unpinned action, a base image without a digest, chart hardening removed, a new top-level route not reserved | Fix the change. Don't loosen the test |
 
 ## Production and deployment
@@ -123,7 +123,7 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 
 With `sslcert`, also check the file is mounted at the path in the URL (with Helm, `database.caSecret` mounts it at `/etc/yuyu/db-ca/ca.pem`).
 
-`production:check` has a few checks of its own: `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`, `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
+A `TRUSTED_PROXY_HOPS` value outside 1 to 10 is refused by both: at startup as `Invalid production environment configuration: TRUSTED_PROXY_HOPS: must be a whole number from 1 to 10`, and by `production:check` as `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`. `production:check` also has checks of its own: `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
 
 The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for the automated tests only. A server started with it logs an error at every start and shows "Insecure test mode ON" under Super admin → Monitoring. Single-host staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` instead ([Staging](/deploy/staging)).
 
@@ -244,7 +244,7 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 
 - **Symptom:** during `npm run db:deploy`, reads and writes queue up and the site hangs.
 - **Cause:** an `ALTER TABLE` waits for an ACCESS EXCLUSIVE lock behind a long transaction, and every new query queues behind it.
-- **Fix:** follow the [lock checklist](/deploy/operations#locks): end long transactions first, add `options=-c%20lock_timeout%3D5s` to the migrator's `DATABASE_URL` only (on Helm, through `migration.existingSecret`), and if a migration times out, run `npx prisma migrate resolve --rolled-back <migration_name>` and deploy again. Run migrations that lock `RSVP` outside doors-open hours.
+- **Fix:** follow the [lock checklist](/deploy/operations#locks): end long transactions first, add `options=-c%20lock_timeout%3D5s` to the migrator's `DATABASE_URL` only (on Helm, through `migration.existingSecret`, whose Secret must also hold `MFA_ENCRYPTION_KEY` when `migration.checkInstanceSecrets` is true), and if a migration times out, run `npx prisma migrate resolve --rolled-back <migration_name>` and deploy again. Run migrations that lock `RSVP` outside doors-open hours.
 
 ### Helm refuses to render or the migration Job does not start
 

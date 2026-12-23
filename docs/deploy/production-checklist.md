@@ -134,7 +134,6 @@ These come from `docs/SECURITY.md`. Decide on each:
 
 - [ ] Guest registration does not verify the address. Anyone can register an address they do not own; the ticket goes only to that address, and the confirmation emails it causes are limited per mailbox, per client address and per event
 - [ ] Certificates go to whoever holds the guest's ticket token (personal feedback link) or controls the registered inbox
-- [ ] Mobile password sign-in has no known-device proof yet, so a distributed guesser can pause it for an account for up to an hour (signed-in apps keep working)
 - [ ] Google OAuth accounts do not use the app's sign-in TOTP challenge. They must still enrol application TOTP before entering the super-admin panel
 - [ ] Automated test coverage is broad but low in percentage. Do not make a high-assurance claim without more authorisation and mutation-path tests
 - [ ] A wrong `TRUSTED_PROXY_IP_HEADER` or `TRUSTED_PROXY_HOPS` throttles all users together, or (with too many hops, or a reachable origin) lets a client choose its rate-limit identity. The application cannot detect that

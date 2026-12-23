@@ -102,7 +102,7 @@ docker compose --env-file .env.staging -f compose.staging.yml ps
 ```
 
 ::: warning db:backup refuses the staging database URL
-The documentation says to take a database backup before migrating, but `npm run db:backup` requires `sslmode=require`, `verify-ca` or `verify-full` in `DATABASE_URL`, and the staging URL has none. Use plain PostgreSQL tooling against the `postgres` container instead, for example `docker compose --env-file .env.staging -f compose.staging.yml exec postgres pg_dump -U yuyu -Fc yuyu_staging > staging.dump`. That command is an example, not a repository script.
+The documentation says to take a database backup before migrating, but `npm run db:backup` requires `sslmode=require`, `verify-ca` or `verify-full` in `DATABASE_URL`, and the staging URL has none. Use plain PostgreSQL tooling against the `postgres` container instead, for example `docker compose --env-file .env.staging -f compose.staging.yml exec -T postgres pg_dump -U yuyu -Fc yuyu_staging > staging.dump` (`-T` keeps Compose from allocating a TTY, which can corrupt the binary output). That command is an example, not a repository script.
 :::
 
 ## ALLOW_PLAINTEXT_LOCAL_SERVICES

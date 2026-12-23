@@ -116,7 +116,7 @@ The repository has no production Compose stack. Do not use either file for real 
 | `networkPolicy.*` | Off. Ingress from any source; egress DNS, TCP 5432 and 6379 anywhere, TCP 443, 8443, 465 and 587 to public IPv4; migration Job TCP 5432 | Replace the default rules where they do not fit your cluster |
 | `migration.enabled` | `true` | Pre-install and pre-upgrade hook Job |
 | `migration.image.*` | `ghcr.io/your-org/yuyu-migrator`, optional `digest` | Same tag as the app |
-| `migration.existingSecret` / `.secretKeys` / `.envFromSecret` | `""` / `[DATABASE_URL]` / `false` | The Job receives only these keys (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`) |
+| `migration.existingSecret` / `.secretKeys` / `.envFromSecret` | `""` / `[DATABASE_URL]` / `false` | The Job receives only these keys (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`), and the Secret it reads must hold all of them, or the Job stops with `CreateContainerConfigError` |
 | `migration.podSecurityContext` / `.securityContext` | uid and gid 1000, non-root | Matches the migrator image's `node` user |
 | `migration.resources` | Requests 100m, 256Mi. Limits 1 CPU, 1Gi | |
 | `migration.backoffLimit` / `.activeDeadlineSeconds` / `.ttlSecondsAfterFinished` | `1` / `300` / `86400` | |
@@ -143,7 +143,7 @@ helm upgrade --install yuyu charts/yuyu --namespace yuyu --create-namespace \
 ## Release and upgrade procedure
 
 1. Complete the checklist in `docs/PRODUCTION_RELEASE.md`. Deploy a commit whose Quality gate run is green.
-2. Read the migration notes in `docs/PRODUCTION_RELEASE.md` ("Migrations after the 2026-10-27 release"), `docs/production-operations.md` ("Recent schema migrations" and the lock checklist) and the changelog's upgrade notes. For migrations that alter `Event` or `RSVP`, deploy at low traffic and outside doors-open hours, end long transactions, and consider adding `options=-c%20lock_timeout%3D5s` to the **migrator's** `DATABASE_URL` only (on Helm, through `migration.existingSecret`).
+2. Read the migration notes in `docs/PRODUCTION_RELEASE.md` ("Migrations after the 2026-10-27 release"), `docs/production-operations.md` ("Recent schema migrations" and the lock checklist) and the changelog's upgrade notes. For migrations that alter `Event` or `RSVP`, deploy at low traffic and outside doors-open hours, end long transactions, and consider adding `options=-c%20lock_timeout%3D5s` to the **migrator's** `DATABASE_URL` only (on Helm, through `migration.existingSecret`; that Secret must also hold `MFA_ENCRYPTION_KEY` when `migration.checkInstanceSecrets` is true).
 3. Run the new release's `npm run production:check` with the production environment. It applies the server's startup refusals.
 4. Take and verify a backup (`npm run db:backup`). Record the current image.
 5. Run the new migrator once (Helm runs it as a hook). Then run `node scripts/verify-production-schema.mjs` and `node scripts/check-instance-secrets.mjs` in the same image and environment.

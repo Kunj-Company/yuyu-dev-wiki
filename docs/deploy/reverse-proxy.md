@@ -156,7 +156,7 @@ server {
 Notes:
 
 - `X-Real-IP` and `X-Forwarded-For` are both set to `$remote_addr`, which replaces whatever the client sent. This follows the staging block. Appending with `$proxy_add_x_forwarded_for` is equally safe with `TRUSTED_PROXY_HOPS=1`, because entries a client sent in front are ignored. `x-real-ip` also works, because the block sets it from `$remote_addr`.
-- `Host` and `X-Forwarded-Host` are set from `$host`, not passed through from the client. nginx answers `TRACE` with `405` by default.
+- `$host` is the request's `Host` header, so with this block alone the client still picks the value that reaches Yuyu. To meet the "set `Host` and `X-Forwarded-Host` itself" requirement, either write the literal hostname (`proxy_set_header Host events.example.com;` and the same for `X-Forwarded-Host`), or add a `default_server` for port 443 that refuses other hosts (for example `return 444;`) so this block only ever sees `events.example.com`. nginx answers `TRACE` with `405` by default.
 - The `/api/ticket/` location mirrors the staging configuration. `http2 on;` is the syntax for current nginx. Older versions use `listen 443 ssl http2;` (as the staging block does). Check your version.
 - Validate and reload with `sudo nginx -t && sudo systemctl reload nginx`.
 - If a CDN or second proxy sits in front of nginx, follow [What to set for each topology](#what-to-set-for-each-topology). With the default settings every visitor would share the CDN's address.

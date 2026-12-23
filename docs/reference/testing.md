@@ -164,7 +164,7 @@ Some of these read source files rather than run code (the workflow, Dockerfile, 
 ## Flaky tests
 
 - `tests/integration/daily-check-in-mobile.db.test.ts` used to fail at certain hours of the day. Pull request #127 anchored it on UTC days, so it passes at any hour.
-- During the December audit runs on a loaded machine, two suites failed intermittently and passed when re-run: `tests/unit/certificate-template.test.ts` (a timing assumption under load) and the attendance-check outbox tests when run in parallel with other work against the same database. Work to stabilise them is in progress. If one of them fails, re-run it on its own before investigating, and treat a repeatable failure as real.
+- If a suite fails once and passes on a re-run, re-run it on its own before investigating, and treat a repeatable failure as real.
 - In CI, Playwright retries a failed spec twice (`retries: 2`), and integration files never run in parallel (`fileParallelism: false`), which keeps shared-database suites apart.
 
 ## What CI runs

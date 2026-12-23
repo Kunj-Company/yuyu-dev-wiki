@@ -122,7 +122,7 @@ The Dockerfile reads the Server Actions key from a BuildKit secret mount, which 
 
 | Ecosystem | Groups |
 | --- | --- |
-| npm (at most 5 open pull requests) | `prisma` (`prisma`, `@prisma/*`), `next` (`next`, `@next/*`, `eslint-config-next`), `react` (`react`, `react-dom` and their types), and `minor-and-patch` for everything else |
+| npm (at most 5 open pull requests) | `prisma` (`prisma`, `@prisma/*`), `next` (`next`, `@next/*`, `eslint-config-next`), `react` (`react`, `react-dom` and their types), and `minor-and-patch` for minor and patch updates of everything else. A major update outside the named groups stays one pull request per package |
 | GitHub Actions | One `actions` group |
 | Docker (the `Dockerfile` base images) | One `base-images` group. Major Node.js versions are ignored |
 

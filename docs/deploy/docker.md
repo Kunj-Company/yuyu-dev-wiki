@@ -159,7 +159,7 @@ docker run --rm \
   node scripts/check-instance-secrets.mjs
 ```
 
-If `DATABASE_URL` names an `sslcert` file, mount it into these containers too (`--volume /secure/path/db-ca.pem:/etc/yuyu/db-ca/ca.pem:ro` in this example).
+If `DATABASE_URL` names an `sslcert` file, mount it into these containers too (`--volume /secure/path/db-ca.pem:/etc/yuyu/db-ca/ca.pem:ro` in this example). The CA bundle is public, so make it readable by the container users (uid 1000 in the migrator, uid 1001 in the app): after the `umask 077` in step 2 a file created in the same shell is mode 600, so run `chmod 0644 /secure/path/db-ca.pem` (the Helm chart mounts it with mode 0444).
 
 A migration that waits on a table lock can stall the site. Release notes for some versions call for a lock timeout on the migrator's `DATABASE_URL` only, which on Docker means a separate env file for the migrator. See [Upgrades](#upgrade-an-existing-installation) and [Operations](/deploy/operations#locks).
 
@@ -176,7 +176,7 @@ docker run -d \
   registry.example.com/yuyu:${YUYU_VERSION}
 ```
 
-Add `--volume /secure/path/db-ca.pem:/etc/yuyu/db-ca/ca.pem:ro` when `DATABASE_URL` uses `sslcert`. The path is an example; it must match the URL.
+Add `--volume /secure/path/db-ca.pem:/etc/yuyu/db-ca/ca.pem:ro` when `DATABASE_URL` uses `sslcert`. The path is an example; it must match the URL, and the file must be readable by uid 1001 (`chmod 0644`, see step 4).
 
 If the proxy is another container, put both on a private Docker network instead of publishing a port. Do not publish PostgreSQL, Redis or storage administration ports to the internet. Docker's default bridge network allows the outbound access the app needs. Check any host firewall or egress proxy.
 

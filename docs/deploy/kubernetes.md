@@ -15,7 +15,7 @@ The chart in `charts/yuyu/` (chart `0.2.0`, `appVersion` `0.1.0`, `kubeVersion >
 | `networkpolicy.yaml` | Two NetworkPolicies: one for the application pods, one (a hook) for the migration Job | `networkPolicy.enabled` (default `false`) |
 | `migration-job.yaml` | Job `<release>-yuyu-migrate`, a `pre-install,pre-upgrade` hook | `migration.enabled` (default `true`) |
 
-Object names are `<release>-yuyu` unless you set `fullnameOverride`. With release name `yuyu` the Deployment is `yuyu-yuyu`. Set `fullnameOverride: yuyu` for shorter names.
+Object names are `<release>-yuyu` unless you set `fullnameOverride`. With release name `yuyu` the Deployment is `yuyu-yuyu` and the migration Job `yuyu-yuyu-migrate`, which is what the commands on this page use. With `fullnameOverride: yuyu` they become `yuyu` and `yuyu-migrate`; adjust the commands if you set it.
 
 `NOTES.txt` reminds you after an install when the Ingress has no `tls` entry, when the root filesystem is writable, and when no NetworkPolicy was created.
 
@@ -94,8 +94,6 @@ Keep `values-production.yaml` outside source control. This is an example, adapte
 
 ```yaml
 # Example only
-fullnameOverride: yuyu
-
 image:
   repository: registry.example.com/yuyu
   tag: "VERSION"
@@ -182,7 +180,7 @@ Turn `checkInstanceSecrets` on. The release then fails before any pod rolls if `
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `migration.existingSecret` | `""` (use `existingSecret`) | Secret the Job reads from. Point it at a Secret that holds only `DATABASE_URL` to keep session, scheduler, SMTP and storage secrets away from the Job. That Secret can also carry the migrator-only `lock_timeout` URL option |
+| `migration.existingSecret` | `""` (use `existingSecret`) | Secret the Job reads from. Point it at a Secret of its own to keep session, scheduler, SMTP and storage secrets away from the Job. It must hold every key the Job receives: `DATABASE_URL`, plus `MFA_ENCRYPTION_KEY` (the same value as the runtime Secret) when `checkInstanceSecrets` is true. It can also carry the migrator-only `lock_timeout` URL option |
 | `migration.secretKeys` | `[DATABASE_URL]` | Keys passed as environment variables. `MFA_ENCRYPTION_KEY` is added when `checkInstanceSecrets` is true. A key missing from the Secret stops the Job with `CreateContainerConfigError` |
 | `migration.envFromSecret` | `false` | `true` loads the whole Secret with `envFrom`, as chart 0.1.0 did |
 | `migration.podSecurityContext`, `migration.securityContext` | Non-root uid and gid 1000 (the migrator image's `node` user), `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped | |
@@ -203,7 +201,24 @@ The Job needs only PostgreSQL and DNS egress. Set `migration.enabled: false` onl
 
 ### A lock timeout for the migration only
 
-Some release notes suggest a lock timeout on the migrator's `DATABASE_URL` only (see [Operations](/deploy/operations#locks)). With chart 0.2.0, create a second Secret holding only `DATABASE_URL` with `&options=-c%20lock_timeout%3D5s` appended, and set `migration.existingSecret` to it. The application pods keep the runtime Secret. (Chart 0.1.0 gave the Job and the pods the same Secret, so this needed a hand-run Job.)
+Some release notes suggest a lock timeout on the migrator's `DATABASE_URL` only (see [Operations](/deploy/operations#locks)). With chart 0.2.0, give the Job a Secret of its own and set `migration.existingSecret` to it. The application pods keep the runtime Secret. The Job's Secret must hold every key the Job receives (`templates/migration-job.yaml`): `DATABASE_URL`, and with `migration.checkInstanceSecrets: true` (recommended above) also `MFA_ENCRYPTION_KEY`, with the same value as the runtime Secret. A missing key stops the Job with `CreateContainerConfigError` and the upgrade fails.
+
+```bash
+# Example only. /secure/path/yuyu-migrate.env (owner-only) holds two lines:
+#   DATABASE_URL=<the runtime DATABASE_URL>&options=-c%20lock_timeout%3D5s
+#   MFA_ENCRYPTION_KEY=<the same value as in yuyu-runtime>
+kubectl -n yuyu create secret generic yuyu-migrate --from-env-file=/secure/path/yuyu-migrate.env
+```
+
+```yaml
+# Example only
+migration:
+  existingSecret: yuyu-migrate
+  checkInstanceSecrets: true
+  # secretKeys stays [DATABASE_URL]; MFA_ENCRYPTION_KEY is added because checkInstanceSecrets is true
+```
+
+`check-instance-secrets.mjs` also reads `SUPER_ADMIN_EMAIL`, but only for its warning about a super-admin without an authenticator; to get that warning in the Job, add the key to the Secret and to `migration.secretKeys`. Keep `sslcert=` in the URL if the runtime URL has it: `database.caSecret` mounts the CA into the Job too. For a real cluster create it through External Secrets or Sealed Secrets like the runtime Secret. (Chart 0.1.0 gave the Job and the pods the same Secret, so this needed a hand-run Job.)
 
 ### One-off scripts
 
@@ -276,7 +291,7 @@ Chart 0.2.0 changes behaviour on upgrade (`CHANGELOG.md` upgrade notes and the c
 
 - The root filesystem is read-only by default.
 - An enabled Ingress needs `tls` or `ingress.tlsTerminatedUpstream=true`.
-- The migration Job receives only `DATABASE_URL` (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`) or `migration.existingSecret`. Set `migration.envFromSecret: true` to keep the old behaviour while you check.
+- The migration Job receives only `DATABASE_URL` (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`), read from `existingSecret` or `migration.existingSecret`; that Secret must hold all of those keys. Set `migration.envFromSecret: true` to keep the old behaviour while you check.
 - The Job runs as uid 1000, matching the migrator image's new `USER 1000:1000`.
 - Application pods get their own ServiceAccount and no API token.
 - The default ingress host is now the placeholder `events.example.com`.
