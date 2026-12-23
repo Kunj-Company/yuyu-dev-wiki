@@ -3,7 +3,7 @@
 How changes move from a branch to `main`: daily commands, branch and pull-request rules, the checks to run before a PR, and what CI enforces. The rules come from `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and `.github/workflows/`.
 
 ::: tip Who can contribute
-`CONTRIBUTING.md` says Yuyu doesn't accept outside pull requests for now: code changes come from the core team. Bug reports go to GitHub Issues and ideas to Discussions. Report security issues privately, never in a public issue.
+`CONTRIBUTING.md` says Yuyu doesn't accept outside pull requests for now: code changes come from the core team. Bug reports go to GitHub Issues and ideas to Discussions. Report security issues privately to the maintainers, never in a public issue, discussion or pull request.
 :::
 
 ## Daily commands
