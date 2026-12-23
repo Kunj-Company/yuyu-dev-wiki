@@ -2,7 +2,7 @@
 
 Yuyu has three main automated layers (Vitest unit, Vitest against PostgreSQL, Playwright), plus two manual tools for performance measurement and help-centre screenshots. Run the narrowest layer while you work, then the full set before you open a PR. CI runs all three main layers, but runs e2e only in production mode (`test:e2e:production`).
 
-At commit `21952ef7` there are 276 unit test files (`tests/unit/`), 116 PostgreSQL suites (`tests/integration/*.db.test.ts`) and 38 Playwright specs (`tests/e2e/*.spec.ts`). `docs/TESTING.md` lists what each suite covers.
+At commit `0906edfe` there are 292 unit test files (`tests/unit/`), 126 PostgreSQL suites (`tests/integration/*.db.test.ts`) and 47 Playwright specs (`tests/e2e/*.spec.ts`). `docs/TESTING.md` lists what each suite covers.
 
 ## Test layers
 
@@ -165,7 +165,7 @@ Some of these read source files rather than run code (the workflow, Dockerfile, 
 
 ## Tests added after the audit release
 
-Later changes merged in December 2026 came with their own suites (the analytics suites are described on [Analytics](/features/analytics#testing)):
+Later changes merged in December 2026 came with their own suites (the analytics suites are described on [Analytics](/features/analytics)):
 
 | Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) | E2E (`*.spec.ts`) |
 | --- | --- | --- | --- |
@@ -179,10 +179,19 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Startup configuration and licence | | `env`, `production-check-script`, `source-code-link`, `legal-pages`, `hosting-credit-render` | `legal-pages` |
 | Event header day | | `event-relative-day` | |
 | Long text on pages | | `button-classes` | |
-| Event analytics | `event-analytics` | `event-analytics-depth`, `event-dashboard-overview-metrics` | |
-| Organisation analytics | `org-analytics` | `org-analytics`, `dashboard-loading-boundaries` | `dashboard-not-found` |
-| Page visits | `page-analytics`, `page-analytics-redis` (skipped without `REDIS_URL`) | `page-analytics`, `short-link-resolve`, `same-origin-guard`, `privacy-policy` | `page-visits` |
+| Event analytics | `event-analytics`, `event-analytics-timing`, `event-analytics-benchmarks`, `feedback-insights` | `event-analytics-depth`, `event-dashboard-overview-metrics`, `event-analytics-timing`, `event-analytics-benchmarks` | `event-analytics-insights` |
+| Door operations and Live now | `event-analytics-door` | `event-analytics-door`, `event-analytics-live-route` | `door-analytics-live` |
+| Registration status history | `rsvp-status-history` | `rsvp-status-history` | `rsvp-status-history` |
+| Organisation analytics | `org-analytics` | `org-analytics`, `org-analytics-filters`, `org-analytics-groupers`, `dashboard-loading-boundaries` | `org-analytics`, `dashboard-not-found` |
+| Page visits | `page-analytics`, `page-analytics-redis` (skipped without `REDIS_URL`) | `page-analytics`, `short-link-resolve`, `same-origin-guard`, `privacy-policy` | `page-visits` (now also speaker and session pages) |
+| Event group page visits and analytics | `group-page-analytics`, `event-group-analytics` | `page-analytics`, `group-booking-visit-credit`, `short-link-resolve`, `event-group-analytics` | `group-page-visits`, `group-analytics` |
+| Registration form funnel | `form-analytics`, `form-analytics-redis` (skipped without `REDIS_URL`) | `form-analytics`, `form-funnel-tracker`, `form-analytics-read`, `same-origin-guard` | `form-funnel` |
+| Broadcast reach | `broadcast-delivery-counts` | `outbox-broadcast-delivery-counts`, `broadcast-links`, `instance-admin-actions` | `broadcast-reach` |
 | Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
+| Registration dialog after the last place | | `registration-dialog` | `redesign-journeys` (tightened) |
+| Guest answer filter, Zod in the browser | | `saved-views`, `zod-browser-jitless` | `guest-answer-filter` |
+
+The organisation analytics tab timing is measured by `tests/perf/org-analytics.perf.ts` against a seeded `PERF_DATABASE_URL` (see "Organisation analytics" in `docs/PERFORMANCE.md`); like the other perf files it is not part of the unit or integration suites.
 
 ## Flaky tests
 
