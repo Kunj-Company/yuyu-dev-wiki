@@ -6,7 +6,7 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 
 | Path | Role |
 | --- | --- |
-| `lib/outbox.ts` | `enqueue*` helpers, payload parsers, `deliverOutboxBatchWithCount`, claim order (`dueMessages`), retry policy, `ACCOUNT_OUTBOX_KINDS`, `BULK_OUTBOX_KINDS`, `OUTBOX_KINDS_ADDED_AFTER_1_0`, guest confirmation pacing |
+| `lib/outbox.ts` | `enqueue*` helpers, payload parsers, `deliverOutboxBatchWithCount`, claim order (`dueMessages`), retry policy, broadcast delivery counts (`finishMessage`, `requeueFailedOutboxMessages`), `ACCOUNT_OUTBOX_KINDS`, `BULK_OUTBOX_KINDS`, `OUTBOX_KINDS_ADDED_AFTER_1_0`, guest confirmation pacing |
 | `lib/outboxWorker.ts` | `drainOutbox` (rate-limited pass over one pooled SMTP connection), `runOutboxScheduler`, the separate webhook timer |
 | `lib/email/sendRate.ts` | Sending rate (`resolveEmailSendRate`, 1 to 600 a minute), the shared per-minute budget, SMTP error classification (`isSmtpErrorBeforeMessage`) |
 | `lib/deliveryTurn.ts` | `DeliveryTurn` bookkeeping: which organisation was served least recently |
@@ -18,6 +18,8 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `lib/email/broadcastDesigns.ts` | `BROADCAST_DESIGNS`, `renderBroadcastDesign`, `inlineBroadcastStyles`, `safeEmailUrl`, `escapeHtml` |
 | `lib/broadcastTemplate.ts` | Placeholders, starter templates, `renderBroadcastHtml`, `broadcastHtmlToText`, subject and body limits |
 | `lib/eventBroadcast.ts` | Audience predicate, recipient de-duplication, `sanitizeBroadcastHtml`, broadcast URLs (including `broadcastPassUrl`) |
+| `lib/broadcastLinks.ts` | Campaign tags on a broadcast's own links (`withBroadcastUtm`, `broadcastCampaign`) |
+| `lib/eventDashboard/emailReach.ts`, `components/event-dashboard/emails/reach.ts`, `BroadcastReachLine.tsx` | Email reach: delivery counts, messages still queued, and visits and sign-ups per broadcast |
 | `lib/broadcastDraftAutosave.ts` | Client-side `DraftAutosave` controller (1.5 s debounce) |
 | `lib/core/broadcasts.ts` | Shared cores: count, preview, send (with idempotency), test, draft load, save and discard |
 | `app/actions/broadcasts.ts` | Thin Server Action wrappers over the cores |
@@ -107,6 +109,7 @@ sequenceDiagram
   W->>DB: claim event-broadcast rows in the organisation's turn
   W->>W: re-check audience and address, render placeholders per recipient, apply design
   W->>W: send via SMTP
+  W->>DB: mark sent (or failed or dropped) and add one to the broadcast's count, in one transaction
 ```
 
 1. **Audience.** Any combination of RSVP statuses, plus `BroadcastAttendanceFilter` (`ANY`, `CHECKED_IN`, `NOT_CHECKED_IN`). `broadcastRecipientWhere` builds the predicate. `resolveBroadcastRecipients` keeps one recipient per email address, preferring the confirmed registration so the email carries a ticket link.
@@ -116,7 +119,10 @@ sequenceDiagram
 5. **Designs** (`lib/email/broadcastDesigns.ts`): `classic` (default), `minimal`, `accent`, `photo` and `letter`. A design changes only the frame and inline styles. Organiser-supplied values are escaped, and image and link URLs pass through `safeEmailUrl` (absolute `http`/`https` only).
 6. **Absolute URLs.** Recipients need `NEXT_PUBLIC_BASE_URL`. Without it, site-relative images are dropped rather than linked to `localhost`. The dashboard preview passes `imageBaseUrl: ""` so images load relative to the page.
 7. **Test send.** `sendEventBroadcastTestForUser` queues `event-broadcast-test` to the sender's own inbox, and refuses if that address is unverified, with a `[Test]` subject prefix. It has its own bucket, `broadcastTest` (20 per hour), so testing never blocks the real send.
-8. **Drafts.** `EventBroadcastDraft` holds one private draft per organiser and event (subject, body, design, statuses, attendance, `templateId`). Saves use the `broadcastDraft` bucket (60 per minute). A teammate's draft is never visible.
+8. **Delivery counts** (migration `20270113000100_broadcast_delivery_counts`). A broadcast sent by this release starts with `deliveredCount`, `failedCount` and `skippedCount` at 0. When the worker finishes a recipient's message, `finishMessage` adds one to exactly one count, in the same transaction that marks the row sent or failed or deletes it. A message counts as delivered when it is sent, as failed after its last attempt, and as skipped when the registration left the audience, was removed or changed address. The count is added only when that claim-checked update or delete changed the row. A retry, a second replica, or a claim lost to stale-claim recovery therefore never counts twice. The super-admin **Retry failed email** (`requeueFailedOutboxMessages`) takes requeued recipients back out of `failedCount` in the same statement. The counts outlive the 30-day outbox retention. Broadcasts sent before the migration keep `NULL` counts and show "Delivery not tracked". A CHECK keeps all three null or all three set, and none negative.
+9. **Campaign tags on the email's own links** (`lib/broadcastLinks.ts`). In a sent broadcast, three links carry `utm_source=yuyu&utm_medium=email&utm_campaign=b-<broadcast id>`: `{{eventUrl}}`, `{{scheduleUrl}}` and the design's "View the event page" link. The event-page fallback of `{{ticketLink}}` is tagged too, because it is the same event-page link. Page visits then count each email's visits and sign-ups, matched back by campaign (see [Analytics](/features/analytics#short-link-visits-and-sign-up-credit)). `withBroadcastUtm` refuses any URL that already has a query or fragment, or whose path reaches a ticket, pass, feedback, certificate, manage, invite, join, reset, verification, attendance, submission or API page. So ticket and pass links, the token-bearing feedback link, links the organiser typed into the message and test sends are never tagged. There is no open pixel and no click redirect. The send confirmation says so.
+10. **Reach in the dashboard.** **Sent before** in the Emails tab shows each email's delivered, failed, skipped and still-sending counts (still sending is read from the queue), its campaign, and the visits and sign-ups from its links. The Analytics tab's **Emails** card adds up the event's latest 500 broadcasts; owners and admins also see the latest three by subject (see [Analytics](/features/analytics#event-analytics-tab)). During a rolling update, messages the previous release's worker finishes are not counted. The mobile broadcast DTO still carries `recipientCount` only.
+11. **Drafts.** `EventBroadcastDraft` holds one private draft per organiser and event (subject, body, design, statuses, attendance, `templateId`). Saves use the `broadcastDraft` bucket (60 per minute). A teammate's draft is never visible.
 
 The same cores back the mobile endpoints under `…/broadcasts` (see [Mobile API](/api/mobile-api)). Mobile contract 1.5.0 adds an optional `Idempotency-Key` header to the send route, answering `409` when a key is reused with a different message. Mobile sends do not clear the dashboard draft, because only the web action passes `clearDraft: true`.
 
@@ -135,6 +141,8 @@ Public sign-up forms are what fill most inboxes, so their limits are keyed on th
 - **Store templates, render late.** `EventBroadcast.body` is sanitised HTML with placeholders. Rendering happens per recipient in the worker, and the audience is re-checked at that point.
 - **Escape everything organiser-supplied, and pass names through `emailSafePersonName`.** Use `escapeHtml` and `escapeBroadcastHtml`, and pass URLs through `safeEmailUrl`.
 - **Hackathon result and receipt emails are opt-in per event**, enforced where rows are queued (`lib/hackathonEmails.ts`). Attendance-confirmation emails are sent only when an owner or admin asks. Never add an automatic send for either.
+- **Never tag a capability link.** Campaign tags go only on the public event page and programme links, through `withBroadcastUtm`. Never add an open pixel, a click redirect or per-recipient tracking.
+- **Count each finished broadcast message once**, inside the transaction that finishes it. A new bulk kind with a broadcast row would need the same path, and must stay out of `OUTBOX_KINDS_ADDED_AFTER_1_0` unless that requeue also reverses the count.
 - **Failures persist only a normalised error class** (`describeOperationalError`), never message content or addresses.
 
 ## Making changes
@@ -157,7 +165,8 @@ Public sign-up forms are what fill most inboxes, so their limits are keyed on th
 | `tests/integration/broadcast-idempotency.db.test.ts` | Repeated and racing sends with one key |
 | `tests/unit/calendar-invite.test.ts`, `hackathon-emails.test.ts` | `.ics` output, opt-in gates |
 | `tests/integration/broadcast-drafts.db.test.ts`, `hackathon-email-toggles.db.test.ts` | Draft persistence, gated queueing |
-| `tests/e2e/broadcast-drafts.spec.ts` | Emails tab end to end |
+| `tests/unit/outbox-broadcast-delivery-counts.test.ts`, `broadcast-links.test.ts`, `tests/integration/broadcast-delivery-counts.db.test.ts` | One count per finished message (none for a lost claim or retry), the requeue taking failures back out, untracked broadcasts staying `NULL`; tags only on the event page and programme, never on capability paths or test sends |
+| `tests/e2e/broadcast-drafts.spec.ts`, `broadcast-reach.spec.ts` | Emails tab end to end; counts, the campaign and visits from an email's links |
 
 ```bash
 npx vitest run tests/unit/outbox.test.ts tests/unit/email-send-rate.test.ts tests/unit/broadcast-template.test.ts tests/unit/event-broadcast.test.ts

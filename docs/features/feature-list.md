@@ -19,7 +19,7 @@ Yuyu has no payments, ticket sales, refunds, advertising or third-party trackers
 | Event crew | Crew tickets that never take a guest's place | [Crew](/features/crew) |
 | Email | Transactional email and designed broadcasts, fair between organisations | [Email and broadcasts](/features/email-and-broadcasts) |
 | After the event | Feedback, certificates, reports and exports | [Feedback, certificates and reports](/features/feedback-certificates-reports) |
-| Analytics | Event and organisation numbers, and cookieless page visit counts | [Analytics](/features/analytics) |
+| Analytics | Event, group and organisation numbers, cookieless page visits, the registration form funnel and email reach | [Analytics](/features/analytics) |
 | Storage and media | Private object storage and safe image handling | [Storage and media](/features/storage-and-media) |
 | Organisations and permissions | Roles, collaborators and exact grants | [Permissions](/architecture/permissions) |
 | Accounts and security | Sign-in, two-step verification and audit trail | [Auth and sessions](/architecture/auth-and-sessions) |
@@ -130,6 +130,7 @@ Read more: [Crew](/features/crew).
 - Broadcasts to selected groups of registrations, filtered by status and by who did or did not check in, sent at most once even if the send is repeated.
 - Five email designs and starter templates.
 - A review step and a five-second undo before a broadcast sends.
+- Delivery counts for each broadcast (delivered, failed, skipped, still sending), and campaign tags on its event page and programme links so its visits and sign-ups are counted. Ticket and feedback links are never tagged, and there is no open tracking.
 - Autosaved drafts that survive a reload or another device.
 
 Read more: [Email and broadcasts](/features/email-and-broadcasts).
@@ -148,11 +149,24 @@ Read more: [Feedback, certificates and reports](/features/feedback-certificates-
 
 ## Analytics
 
-- An event **Analytics** tab with key numbers, a registration funnel and the sign-up timeline, plus, when there is something to show: check-ins per time window and how people got in, each day's count on per-day events, check-in list progress, attendance confirmation replies against the door, team counts, and counts for the registration form's choice questions.
-- **How each date went** on a recurring series: going, waitlist, checked in and turnout for recent and upcoming dates.
-- Organisation **Analytics** for owners and admins: events, registrations, turnout, no-shows and feedback over a chosen period, guests over time, people who come back, every event in a sortable table, and an audited CSV download.
-- Page visit counts for live event pages and programmes, without cookies: views, daily visitors, phone share, short-link visits, where visits came from (referring site or utm values) and how many signed up during a visit. Do Not Track and Global Privacy Control are honoured, and the super-admin can turn counting off.
-- Counts only: no analytics view shows names, emails or typed answers.
+All analytics are counted in Yuyu's own database, with no outside analytics service.
+
+- An event **Analytics** tab with key numbers, a registration funnel and the sign-up timeline, plus, when there is something to show:
+  - a day-and-hour heatmap of sign-ups, how far ahead people sign up, and a labelled estimate of when the event fills
+  - for owners and admins, a comparison with the organisation's previous and usual events
+  - check-ins per time window and how people got in, **How the door ran** (busiest minute, check-ins per minute, desk, app, station or offline, and for owners and admins who checked people in), and a **Live now** card during the event
+  - check-in list progress, attendance replies against the door (with reply rate and reply time), team counts, and counts for the form's choice questions
+  - cancellations by reason and timing, waitlist promotions and approval times, and no-shows, from a registration status history the database records
+  - page visits, the reach of the event's emails (delivered, failed, skipped, and visits and sign-ups from their links), and the registration form funnel: opened, started, left without registering, and the question where people stopped
+- A response rate, responses per day and choice-question counts on the Feedback tab.
+- **How each date went** on a recurring series: going, waitlist, checked in, turnout and how far ahead people signed up.
+- **How the group is going** on an event group: bookings, passes, walk-ins, a pass-to-activity funnel, people per booking, children and ages, each event's uptake, and check-ins per day, plus the group page's visits and the bookings each source brought.
+- An organisation **Analytics** workspace for owners and admins:
+  - custom periods and time zone, read as events held in the period or activity in it, compared with the previous period or last year
+  - event and people filters (tags, format, privacy, kind, group, team, audience size, accounts or guests, children, walk-ins, crew, new or returning)
+  - Overview, Audience, Timing, Events and Page visits tabs, built-in views, a copyable link, and an audited CSV
+- Page visit counts for live event pages, programmes, speaker and session pages and event group pages, without cookies: views, daily visitors, phone share, short-link visits, where visits came from (referring site or utm values) and how many signed up or booked during a visit. Do Not Track and Global Privacy Control are honoured, and the super-admin can turn counting off.
+- Counts only: no analytics view shows guests' names, emails or typed answers, and small groups of people are shown as "fewer than 5".
 
 Read more: [Analytics](/features/analytics).
 
@@ -232,7 +246,7 @@ Read more: [Deploy overview](/deploy/overview), [Docker](/deploy/docker), [Kuber
 - Retry for recently failed email.
 - Read-only insights on activity, email and security, and the running build commit on the Monitoring page.
 - An **Adoption** page showing how many organisations use each feature, active organisers and app users, counted from existing data.
-- A switch to turn page visit counting off.
+- A switch to turn page visit and registration form counting off.
 
 Read more: [Super admin](/features/super-admin).
 

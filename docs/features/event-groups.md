@@ -25,6 +25,8 @@ Under the hood every event a pass is registered for is an ordinary `RSVP` with `
 | `app/pass/[viewToken]`, `app/pass/manage/[token]`, `app/pass/print/[tokens]` | Pass page, booking manage page, print-all page |
 | `app/dashboard/[orgSlug]/groups` | Organiser screens |
 | `components/group-passes/*` | Registration form (`GroupRegistrationForm`), folded description (`GroupDescription`), overlap warning, pass and manage UI |
+| `lib/eventGroupAnalytics.ts`, `lib/eventGroupAnalyticsMetrics.ts`, `components/event-groups/GroupAnalyticsSection.tsx` | **How the group is going** on the group's dashboard page |
+| `lib/groupPageViewer.ts`, `GroupPageVisitBeacon` in `components/analytics/PageVisitBeacon.tsx` | Group page visits: who sees the beacon, and the beacon itself |
 
 ## How it works
 
@@ -134,6 +136,7 @@ A group can have a short link, `/{shortCode}`, with the same 7-character code sh
 - It redirects to `/:orgSlug/g/:groupSlug` **only while the group is published**. For an unpublished group it gives the same not-found as an unknown code, so a group's address is never revealed. It follows slug changes, regenerating stops the old code at once, and deleting the group frees it.
 - Events and groups share one namespace: the actions never give a group a code an event uses, or the reverse, and `lib/shortLinkResolve.ts` checks events first.
 - The mobile API's `GET /api/mobile/v1/public/short/:code` resolves event codes only; a group's code is `NOT_FOUND` there.
+- A resolved group code counts a short-link visit for the group page after the redirect is sent (`recordGroupShortLinkVisit`), only for a published group. See [Page visits and analytics](#page-visits-and-analytics).
 
 ### Scanning
 
@@ -177,12 +180,21 @@ An event outside a group is always registration only (`effectiveEntryMode`). Cha
 ### Organiser side of bookings
 
 - **Check in all.** At the desk, the confirm window for a pass registration lists **Also in this booking** (RSVP ids, names, statuses, check-in state; the mobile DTO does not include it). `checkInBookingForUser` needs `CHECK_IN`, is rate limited once, and checks in each person through `commitCheckInProjection` (one row, history entry, live update and webhook each, per day on per-day events), never overriding: anyone not confirmed is skipped and listed. The loop (`checkInBookingInContext`) is shared with the PIN station, whose `checkInBooking` action takes only the scanned code (never an RSVP id, so it can't walk bookings), uses today's day, and returns masked names. Offline, since roster version 4, each pass row carries a `bookingKey`, a truncated SHA-256 of the booking id with the event id, so the offline desk can queue the companions as ordinary check-ins.
-- **Guests · People and CSV.** Registration managers see **Booked by**, **Minor**, **Walk-in**, the contact and guardian, and the group's answers in question order. The **Any answer** filter (`answer=<fieldId>|<option>`) works on the group's choice questions and is carried to exports (the export audit records only that a filter was used). The attendee CSV of a grouped event appends **Pass holder**, **Booking contact**, **Booking contact email**, **Minor**, **Parent or guardian**, **Guardian phone**, one column per group question, then **Walk-in**, then **Age** (a child's age; `Removed` after personal details were removed). Guests · People shows a child's **Age** under **Answers**.
+- **Guests · People and CSV.** Registration managers see **Booked by**, **Minor**, **Walk-in**, the contact and guardian, and the group's answers in question order. The **Any answer** filter (`answer=<fieldId>|<option>`) works on the group's choice questions and is carried to exports (the export audit records only that a filter was used). A missing `answer` parameter defaults to empty, like `q` and `day` (`viewParam` in `lib/savedViews.ts`), and `GuestsPeople` uses only a well-formed `<fieldId>|<option>` value, so an old or edited link never breaks the list. Before #161 the parameter defaulted to `all` and the list showed "Invalid input.". The attendee CSV of a grouped event appends **Pass holder**, **Booking contact**, **Booking contact email**, **Minor**, **Parent or guardian**, **Guardian phone**, one column per group question, then **Walk-in**, then **Age** (a child's age; `Removed` after personal details were removed). Guests · People shows a child's **Age** under **Answers**.
 - **Personal data export.** A signed-in user's export includes event-group bookings whose contact email is their verified email, with each pass's age where one was given; a booking they made for someone else's address omits later statuses and check-ins.
 
 ### Removing personal details
 
 After the group and every one of its events have ended, owners and admins can run **Remove personal details** (`removeGroupPersonalData`). In one transaction under the group row lock (and the member events `FOR SHARE`, so an end-date change can't slip past) it clears each pass's minor flag, age and guardian details, each booking's consent record, and every `PassAnswer`, keeping bookings, passes, registrations and every check-in record. It is idempotent, sets `EventGroup.personalDataRemovedAt` and `PassBooking.dataRemovedAt` so exports and Guests · People say "Removed" instead of blanks, and is audited as `EVENT_GROUP_PERSONAL_DATA_REMOVED` with counts only. It is never automatic.
+
+### Page visits and analytics
+
+The group's dashboard page (`/dashboard/:orgSlug/groups/:groupId`, owners and admins only) has two analytics sections. Both are described in full on [Analytics](/features/analytics#event-group-analytics).
+
+- **Page visits** (migration `20270111000000_event_group_page_analytics`). The published group page renders `GroupPageVisitBeacon`, which sends `POST /api/visits` with the group id `g` instead of an event id. The beacon is never rendered for the organisation's owners and admins, on the published page or the preview (`loadGroupPageForViewer`), and the server counts a group only while it is published. Do Not Track, Global Privacy Control, crawlers and the super-admin switch apply as for events.
+- **Bookings are credited, once each.** The registration form sends the tab's remembered visit source with the booking as `visit`. `bookGroupPassesAction` takes it off before the strict booking schema and credits it in `after()`, only when a booking was created. One booking counts as one sign-up, however many people or events it holds. The group's events get no visit counts from the group page.
+- **Storage.** The counts go to `EventGroupPageDailyStat` and `EventGroupTrafficSource` (cascading from `EventGroup`) through Redis keys `yuyu:pa:g:*`, flushed every minute with the event counts. Organisation analytics adds a group's page when any of its events is in the period.
+- **How the group is going** (`loadGroupAnalytics`) shows bookings, passes, places and walk-ins; a funnel from pass to main-entry check-in to activity; walk-ins against pre-booked places; bookings over time; people per booking; children, minors and age buckets; each event's places, waitlist, check-ins and activity uptake; and check-ins per day. It shows counts only, with buckets of 1–4 people shown as "fewer than 5", crew left out, and draft and cancelled events listed but left out of totals. Cancellations are not counted, because a cancelled place is deleted.
 
 ### Who can manage groups
 
@@ -207,6 +219,7 @@ All paths that could race lock the same rows, always group first, then events in
 - **Bookings never block the door.** Booking locks are `FOR NO KEY UPDATE`, check-in reads `FOR KEY SHARE`; keep the 40/20 caps checked before any lock.
 - **Walk-ins are admitted under the `Event` row lock**, created and checked in in one transaction, and overridden only by registration managers or an allowed station.
 - **Personal data removal keeps attendance.** Never delete registrations or check-in history in it.
+- **Group analytics are counts only.** Never select names, contact emails, scan codes, tokens, guardian details or answers into `loadGroupAnalytics`, and keep small buckets hidden.
 
 ## Making changes
 
@@ -227,6 +240,9 @@ All paths that could race lock the same rows, always group first, then events in
 | `tests/integration/group-booking-door-locks.db.test.ts`, `group-booking-concurrency.db.test.ts`, `group-pass-main-entry-race.db.test.ts`, `group-pass-waitlist-order.db.test.ts` | Caps before any lock, check-in never waiting for a booking, bursts on a small pool, the main-entry race, waitlist order |
 | `tests/integration/pass-scan.db.test.ts`, `main-entry-note.db.test.ts`, `walk-in-entry.db.test.ts`, `booking-checkin.db.test.ts`, `booking-checkin-anywhere.db.test.ts` | Scanning everywhere, the note, walk-ins (10 scans for 5 places admit 5), Check in all at the desk and station |
 | `tests/integration/group-personal-data.db.test.ts`, `account-export-bookings.db.test.ts` | Removing personal details, the personal data export |
+| `tests/unit/event-group-analytics.test.ts`, `tests/integration/event-group-analytics.db.test.ts`, `tests/e2e/group-analytics.spec.ts` | How the group is going: suppression, uptake, the funnel and timeline; organisation scoping, crew and cancelled events left out, no names or secrets |
+| `tests/unit/group-booking-visit-credit.test.ts`, `tests/integration/group-page-analytics.db.test.ts`, `tests/e2e/group-page-visits.spec.ts` | Group page visits: the `g` body, owners and admins never counted, unpublished groups never counted, one credit per created booking |
+| `tests/e2e/guest-answer-filter.spec.ts` | Guests · People on a grouped event opens with **Any answer** and filters by an answer (#161) |
 | `tests/e2e/event-groups.spec.ts`, `group-passes.spec.ts`, `group-booking-children.spec.ts`, `phone-country-code.spec.ts`, `walk-in-entry.spec.ts`, `station-check-in-all.spec.ts` | Organiser screens, the form-first group page, registering with children, phone country codes, the pass and manage page, walk-ins, Check in all |
 
 ```bash
