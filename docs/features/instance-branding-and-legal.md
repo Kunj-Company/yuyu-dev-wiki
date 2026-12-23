@@ -24,7 +24,7 @@ A self-hosted copy of Yuyu can carry its operator's own name, logo and home page
 
 ## How it works
 
-Every save and reset action calls `requireSuperAdminMfa`, checks the `action` rate-limit bucket, writes `InstanceSetting` with an upsert, records an audit event with booleans or counts only (never the text), and clears this process's cached copy. Other replicas pick up the change within a minute.
+Every save, reset and remove action calls `requireSuperAdminMfa` and checks the `action` rate-limit bucket (the logo upload uses the `upload` bucket instead). Each one writes `InstanceSetting` with an upsert, records an audit event with booleans or counts only (never the text), and clears this process's cached copy. Other replicas pick up the change within a minute.
 
 ### Branding and home page
 

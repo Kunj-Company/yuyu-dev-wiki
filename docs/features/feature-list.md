@@ -39,7 +39,9 @@ Yuyu has no payments, ticket sales, refunds, advertising or third-party trackers
 - Short links (such as `/aB3x9Kq`) that follow slug changes and can be regenerated.
 - An embeddable event card with in-frame registration, limited to origins you allow.
 - Recurring event series, with a page and running order for each occurrence. Repeat rules are checked and bounded, occurrences keep their local time across daylight-saving changes, and a live delay applies only to the occurrence in progress.
+- Private event and series email allowlists.
 - Public discovery with search by title, tags and organisation name.
+- An installable web app named "Yuyu" that opens the dashboard.
 
 Read more: [Events and websites](/features/events-and-websites).
 
@@ -69,7 +71,7 @@ Read more: Yuyu's [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/
 - Invitations to invite-only events.
 - Short-lived undo when a registration is removed.
 - Saved views and filtered CSV exports on long guest lists, with server-side paging for events with thousands of registrations.
-- Sign-up limits that suit busy venue networks (100 a minute per address) while limiting each mailbox (10 a minute) and each address per day (1,000).
+- Sign-up limits that suit busy venue networks (100 a minute per address) while limiting each mailbox (10 a minute) and guest sign-ups per client address (1,000 a day).
 
 Read more: [Registration and RSVP](/features/registration-and-rsvp).
 

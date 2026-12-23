@@ -59,8 +59,8 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 `dueMessages` decides which due rows a batch claims:
 
 1. **Account kinds first** (`ACCOUNT_OUTBOX_KINDS`: `password-reset`, `email-verification`, `collaborator-invite`), oldest first, so a burst of sign-up confirmations can never hold back someone trying to sign in.
-2. **Everything else takes turns between organisations.** Each message carries `OutboxMessage.organisationId` (rows without one form one group). The query takes each organisation's oldest message, then each one's second, and so on. Within a turn, the organisation served least recently goes first (the `DeliveryTurn` table, queue `email`).
-3. **Within one organisation the tiers still hold**: transactional kinds, then guests' own sign-up confirmations (`rsvp-confirmation` with `guestInitiated`) and `registration-sign-in` notices, then the bulk kinds (`BULK_OUTBOX_KINDS`).
+2. **Everything else takes turns between organisations.** Each message carries `OutboxMessage.organisationId` (rows without one form one group). The query takes each organisation's oldest message, then each one's second, and so on. Within a turn, lower tiers (below) go first across organisations, then the organisation served least recently (the `DeliveryTurn` table, queue `email`), then the oldest message.
+3. **Tiers** order each organisation's own queue (which message is its first, second and so on) and the messages within one turn: transactional kinds, then guests' own sign-up confirmations (`rsvp-confirmation` with `guestInitiated`) and `registration-sign-in` notices, then the bulk kinds (`BULK_OUTBOX_KINDS`).
 
 So one organisation's backlog, such as a large broadcast or a flood of anonymous sign-ups, only delays that organisation's own mail. Organisation webhooks take turns the same way on their own timer, beside the email drain (see [Webhooks](/api/webhooks)).
 
@@ -81,7 +81,7 @@ Each pass logs in to SMTP **once** and sends over one pooled connection (`withPo
 - Unauthenticated SMTP is refused unless `smtpAllowUnauthenticated` is set for a private relay.
 - Transports set `disableFileAccess` and `disableUrlAccess`, with timeouts of 30 s for connection and greeting and 60 s for the socket.
 
-**SMTP failures.** Only failures that certainly happened before a message (login, never connected, greeting or hello refused, setup timeouts: `isSmtpErrorBeforeMessage`) return it to the queue without using an attempt. They pause the pass and raise one "Email delivery paused" alert. A connection reset, timeout or `421` while a message was being sent uses an attempt with the normal backoff and still ends the pass, so a message that breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit. The decisions are in Yuyu's `docs/DECISIONS.md` (2026-12-22 and 2026-12-23). A Gmail login lockout in November came from one SMTP login per email, which is why a pass now logs in once. The default stays at 20 a minute, so Gmail and Workspace instances keep working, while an operator on a provider that allows more can raise it.
+**SMTP failures.** Only failures that certainly happened before a message (login, never connected, greeting or hello refused, setup timeouts: `isSmtpErrorBeforeMessage`) return it to the queue without using an attempt. They pause the pass and raise one "Email delivery paused" alert. A connection reset, timeout or `421` while a message was being sent uses an attempt with the normal backoff and still ends the pass, so a message that breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit. The decisions are in Yuyu's `docs/DECISIONS.md`: 2026-12-22 (sending rate), 2026-12-23 (pre-message failures, account email first) and 2027-01-03 (turns between organisations, guest sign-up mail). A Gmail login lockout in November came from one SMTP login per email, which is why a pass now logs in once. The default stays at 20 a minute, so Gmail and Workspace instances keep working, while an operator on a provider that allows more can raise it.
 
 ### Names and branding in email
 
@@ -167,7 +167,7 @@ TEST_DATABASE_URL="postgresql://yuyu:yuyu_dev@localhost:5432/yuyu_test" npm run 
 ## Further reading
 
 - [docs/FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md)
-- [docs/DECISIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DECISIONS.md) (sending rate, fair turns)
+- [docs/DECISIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DECISIONS.md) (sending rate, SMTP failures, fair turns and guest pacing)
 - [docs/production-operations.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/production-operations.md)
 - [Background jobs](/architecture/background-jobs)
 - [Add an email](/guides/add-an-email)
