@@ -26,7 +26,7 @@ The primitives in `components/ui/*` are what every screen is built from. They wr
 | `color-picker.tsx` | `ColorPicker` |
 | `avatar-image.tsx`, `themed-image.tsx`, `github-mark.tsx` | `AvatarImage`, `ThemedImage`, the GitHub glyph |
 
-Related components outside `ui`: `useToast` and `ToastProvider` in `components/feedback/ToastProvider.tsx`, `ConfirmationDialog` in `components/feedback/ConfirmationDialog.tsx`, and the brand set on [Brand and dot sign](/design/brand).
+Related components outside `ui`: `useToast` and `ToastProvider` in `components/feedback/ToastProvider.tsx`, `ConfirmationDialog` in `components/feedback/ConfirmationDialog.tsx`, `PhoneNumberInput` in `components/rsvp/PhoneNumberInput.tsx` (a phone field with a searchable country-code picker, used by registration and feedback forms; it works inside `Field`), and the brand set on [Brand and dot sign](/design/brand). The analytics cards are page-specific and are described as patterns on [UI patterns](/design/patterns#analytics-cards).
 
 ::: tip
 DESIGN.md section 9.3 lists some names that map onto different files here: a status chip is `Chip` with a tone, `SearchField` is `SearchInput`, `PasswordField` is `PasswordInput`, and `EventCard`, `EventRow`, `RegistrationCard` and similar are feature components outside `components/ui`.
@@ -45,6 +45,7 @@ Pill-shaped (`rounded-full`), weight 600. The default variant is `secondary` and
 | `loading`, `loadingLabel` | boolean, string | Disables the button, sets `aria-busy`, swaps content for a `Spinner` and the label (or the children) |
 | `startIcon`, `endIcon` | node | Wrapped in `aria-hidden`, SVGs sized to 18px |
 | `fullWidth` | boolean | |
+| `wrap` | boolean | Lets a long label wrap inside the button. Defaults to on for `fullWidth` and `lg` buttons, off for the rest |
 | `asChild` | boolean | Renders the child (a `Link`) with button styling through Radix `Slot` |
 
 `type` defaults to `"button"`, so a button inside a form never submits by accident. Pass `type="submit"` explicitly.
@@ -59,7 +60,9 @@ Pill-shaped (`rounded-full`), weight 600. The default variant is `secondary` and
 | `dangerQuiet` | Danger text only | Revoke, Turn off station |
 | `inverse` | `bg-on-inverse text-inverse` | On ink bands |
 
-Disabled `primary`, `accent` and `inverse` use `bg-emphasis` with `text-ink-muted`, so they remain readable. `buttonClasses({ variant, size, fullWidth, className })` returns the class string for links that cannot use `asChild`.
+Disabled `primary`, `accent` and `inverse` use `bg-emphasis` with `text-ink-muted`, so they remain readable. `buttonClasses({ variant, size, fullWidth, wrap, className })` returns the class string for links that cannot use `asChild`.
+
+**Long labels.** Full-width and large buttons are calls to action, and their label is often dynamic ("Register on the {group} page"). They wrap the label inside the button: centred, on balanced lines, with the same minimum height and padding, and an unbroken string breaks only where it would overflow. The corner radius is fixed at half the minimum height (18, 22 or 26px), so a one-line label is still a pill and a wrapped one becomes a rounded rectangle, never an oval. `sm` and `md` buttons in toolbars and rows stay on one line. Pass `wrap` to opt in or `wrap={false}` to opt out, and never truncate a call-to-action label.
 
 ```tsx
 <Button type="submit" variant="primary" disabled={pending} loading={pending}>
@@ -69,7 +72,7 @@ Disabled `primary`, `accent` and `inverse` use `bg-emphasis` with `text-ink-mute
 
 From `components/series/EditSeriesForm.tsx`.
 
-**Do** name the action and keep the width stable while loading. **Don't** use `primary` for a destructive action, or put two `primary` buttons in one view.
+**Do** name the action and keep the width stable while loading. **Don't** use `primary` for a destructive action, put two `primary` buttons in one view, or cut a long call-to-action label short.
 
 ### IconButton
 
@@ -182,7 +185,7 @@ From `components/registration/QuestionEditor.tsx`.
 
 ### Chip
 
-A small pill for a status or label. Long labels truncate to one line. Pass `wrap` when every word matters.
+A small pill for a status or label. Long labels truncate to one line, and when the label is plain text (strings and numbers, such as `{count} going`) the chip gets a `title` with the full text. Pass `wrap` when every word matters.
 
 | Prop | Values |
 | --- | --- |
@@ -334,7 +337,9 @@ A hook for "Load more" lists. It returns `{ listId, beforeLoadMore }`: put `id={
 
 ## Tables
 
-`Table` wraps a `table` in a rounded, bordered container that scrolls horizontally on its own. When you pass `label`, the wrapper becomes a focusable `role="region"` with that name, so keyboard users can scroll it. `THead`, `TBody`, `TR`, `TH` and `TD` give the standard look: a `bg-subtle` header, 13px muted headers with `scope="col"`, 12px cell padding and `border-emphasis` row separators.
+`Table` wraps a `table` in a rounded, bordered container that scrolls horizontally on its own. When you pass `label`, the wrapper becomes a focusable `role="region"` with that name, so keyboard users can scroll it. `THead`, `TBody`, `TR`, `TH` and `TD` give the standard look: a `bg-subtle` header, 13px muted headers with `scope="col"`, cells padded 16px across and 12px down, and `border-emphasis` row separators. The table sets `overflow-wrap: break-word`, so a long unbroken value breaks inside its cell without changing column sizing.
+
+`TH` passes its props through after the default, so `scope="colgroup"` (a heading row for a group of rows) and `aria-sort` (a sortable column) work directly. Both are shown on [UI patterns](/design/patterns#tables).
 
 ```tsx
 <Table label="Ranked projects">

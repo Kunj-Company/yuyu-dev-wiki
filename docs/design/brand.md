@@ -177,7 +177,7 @@ Where React can't render, use these files:
 ## Where the brand does not go
 
 - Never restyle organiser logos, covers, certificates or accents with it.
-- Event-context pages show the organiser's identity. They carry only a small credit: an 18px `DotMark` and "Free event, powered by Yuyu" in the footer.
+- Event-context pages show the organiser's identity. They carry only a small credit in the footer: an 18px `DotMark` and "Free event, powered by Yuyu", then "Built by Abhiram", beside the Privacy, Terms and Source code links. Embedded events end with the "powered by Yuyu" credit alone.
 - Materials that are physical stay themselves in dark mode: the About letter and envelope stay paper, badges stay black on white, and QR codes sit on a white plate.
 - Never redraw the mark by hand. Use `DotMark` or `DotLockup`, or the masters.
 

@@ -13,6 +13,8 @@ This page covers the three typefaces, the named type-scale classes, spacing, bre
 | `components/chrome/AppShell.tsx` | Dashboard sidebar, mobile top bar and main column |
 | `components/chrome/OrganiserChrome.tsx` | Organiser-branded header and footer for event-context pages |
 | `components/chrome/SiteHeader.tsx`, `SiteFooter.tsx`, `EventContextHeader.tsx` | Public headers and footers |
+| `components/chrome/SourceCodeLink.tsx` | `SourceCodeUrlProvider` and `useSourceCodeUrl`: where the footers' and account menu's "Source code" link points |
+| `components/super-admin/SuperAdminTopBar.tsx` | The super-admin header and section links |
 | `components/ui/display.tsx` | `PageHeader`, `SectionHeading`, `SettingsRow` |
 
 ## Fonts
@@ -66,12 +68,12 @@ Rules:
 ```tsx
 <div className="min-w-0">
   {kicker ? <p className="mb-1.5 text-body-ui text-ink-muted">{kicker}</p> : null}
-  <h1 className="break-words text-h1 text-ink">{title}</h1>
+  <h1 className="wrap-anywhere text-h1 text-ink">{title}</h1>
   {description ? <p className="mt-2 max-w-[640px] text-body-ui text-ink-secondary">{description}</p> : null}
 </div>
 ```
 
-This is `PageHeader` in `components/ui/display.tsx`: an optional muted kicker, an `h1`, and a one-line description.
+This is `PageHeader` in `components/ui/display.tsx`: an optional muted kicker, an `h1`, and a one-line description. The title uses `wrap-anywhere`, so a long organisation or event name with no spaces breaks instead of widening the page. The rules for long text are on [UI patterns](/design/patterns#long-text).
 
 ## Spacing
 
@@ -102,7 +104,7 @@ Note that `md` is 960px here, not Tailwind's default 768px. Two-column layouts (
 
 Everything must work at 360px wide with no horizontal page scroll. Tables scroll inside their own box (`Table` wraps itself in an `overflow-x-auto` region). Tab rows scroll sideways with faded arrow hints.
 
-Layouts are plain CSS grid and flex with Tailwind utilities. There is no layout primitive library, so write `grid gap-4 sm:grid-cols-2` directly. Examples in the code:
+Layouts are plain CSS grid and flex with Tailwind utilities. There is no layout primitive library, so write `grid grid-cols-1 gap-4 sm:grid-cols-2` directly. Start a responsive grid from `grid-cols-1` rather than an implicit column, and give flex and grid children that hold text `min-w-0`, so a long word cannot stretch the layout past the screen. Examples in the code:
 
 - Settings pages use `SettingsRow`: `md:grid-cols-[minmax(0,280px)_minmax(0,1fr)]`, a label column and a field column.
 - Detail lists use `DetailList`: `sm:grid-cols-[max-content_minmax(0,1fr)]`.
@@ -120,8 +122,9 @@ Layouts are plain CSS grid and flex with Tailwind utilities. There is no layout 
 
 Details of the shells:
 
-- **Site pages.** Full-bleed pages (`/`, `/about`, `/features`, `/discover`) lay out their own sections. Other site pages are wrapped in `mx-auto w-full max-w-[1160px] px-4 py-8 sm:px-6 sm:py-10`.
-- **Organiser context** (`/:org`, `/:org/:event`, and sub-pages). `OrganiserChrome` renders `EventContextHeader` (the organiser's logo and name, not Yuyu's) and `EventFooter` around `max-w-[1160px] px-4 py-6 sm:px-6 sm:py-8`. Venue check-in kiosks (`/:org/:event/check-in`) get a bare `<main>` with no chrome.
+- **Site pages.** Full-bleed pages (`/`, `/about`, `/features`, `/discover`) lay out their own sections. Other site pages are wrapped in `mx-auto w-full max-w-[1160px] px-4 py-8 sm:px-6 sm:py-10`. The `main` is `min-w-0 flex-1 wrap-anywhere`, so user-written text breaks rather than widening the page (the auth `main` does the same).
+- **Organiser context** (`/:org`, `/:org/:event`, and sub-pages). `OrganiserChrome` renders `EventContextHeader` (the organiser's logo and name, not Yuyu's) and `EventFooter` around `max-w-[1160px] px-4 py-6 sm:px-6 sm:py-8`, in a `main` that also sets `wrap-anywhere`. Venue check-in kiosks (`/:org/:event/check-in`) get a bare `<main>` with no chrome.
+- **Footers.** `SiteFooter` links Discover, Features, Self-host, About, Help, Privacy and Terms (with Dashboard and Account first when signed in), then **Source code**. `EventFooter` shows "Free event, powered by Yuyu" with an 18px `DotMark` and "Built by Abhiram" on the left, and Privacy, Terms, Source code and, when it is shown, the hosting credit on the right. Source code opens in a new tab at the instance's `SOURCE_CODE_URL` (the official repository when unset), which the root layout passes down through `SourceCodeUrlProvider`.
 - **Dashboard.** `app/dashboard/layout.tsx` requires a session, then renders `AppShell`.
 - **Every shell** gets a skip link (`.skip-link`, "Skip to main content"), rendered once by `ChromeSwitch` for all three chrome kinds. `AppShell` and `OrganiserChrome` render the `<main id="main-content" tabIndex={-1}>` target. A unit test pins this.
 
@@ -134,7 +137,14 @@ Details of the shells:
 | Main column | `min-w-0 flex-1`, padding `px-4 py-6`, then `sm:px-6`, then `md:px-10 md:py-9`. Content sits in `mx-auto w-full max-w-[1200px]` |
 | Active nav item | Canvas fill with a border, weight 600, `aria-current="page"` |
 
-The sidebar has two modes: outside an organisation (Home, the organisations list, New organisation) and inside one (the organisation switcher, Events, Series, Members, Settings). Super-admin pages do not use `AppShell`. They have a sticky top bar (`SuperAdminTopBar`) with pill links to each section.
+The sidebar has two modes:
+
+- **Outside an organisation:** Home, the organisations list (each with its pending-approval badge), and New organisation.
+- **Inside one:** the organisation switcher, then a "Workspace" group: Events, Series, Event groups, Analytics, Members and Settings. Event groups, Analytics and Settings are shown to owners and admins only. Series and Members are hidden from collaborators. "View public page" sits at the bottom for everyone but collaborators.
+
+The account menu at the bottom holds Account settings, Help and guide, Source code (a new tab), the light or dark mode switch, and Sign out. Names that truncate in the sidebar, the organisation switcher and the account menu carry a `title` with the full text, and both menus cap their width at `min(20rem, 100vw - 1rem)`.
+
+Super-admin pages do not use `AppShell`. They have a sticky top bar (`SuperAdminTopBar`): the Yuyu wordmark, a "Super admin" label, "Back to dashboard" and the account menu, then a sideways-scrolling row of pill links, one per section: Overview, Activity, Adoption, Monitoring, Operations, Email, Audit log, Organisations, Events, Users, Auth, Security, Settings, Invites and Storage. The active pill is `bg-muted` with weight 600 and `aria-current="page"`.
 
 ### Dashboard page layout
 
