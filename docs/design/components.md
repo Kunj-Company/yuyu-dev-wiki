@@ -134,6 +134,8 @@ All share `controlClasses` from `styles.ts`: 1px `border-line-strong`, `rounded-
 
 `Dropdown` is a drop-in replacement for a native `<select>`: `<option>` children, `value` or `defaultValue`, `name`, `required`, and `onChange(event)` with `event.target.value`. It renders the Yuyu listbox (a Radix `Select`) and keeps a visually hidden native select for form posts, `FormData` and form-level change listeners. Empty-string options are supported.
 
+The `id` you pass goes to the visible trigger, so `Field`'s label points at the control people use. The hidden select gets its own id from `useId`, so browsers don't flag it as a form field without an id or name when no `name` is passed. `name`, `form`, `required` and `disabled` stay on the hidden select (and `disabled` also on the trigger), so what a form submits is unchanged.
+
 ```tsx
 <Field label="Audience">
   <Dropdown name="privacyType" defaultValue={series.privacyType}>
@@ -145,7 +147,7 @@ All share `controlClasses` from `styles.ts`: 1px `border-line-strong`, `rounded-
 
 For options with descriptions or groups, use `Select`, `SelectTrigger`, `SelectContent` and `SelectItem` (with a `description` prop) directly.
 
-**Don't** use a native `<select>` or `<input type="color">`. Every dropdown in the app goes through `Dropdown`.
+**Don't** use a native `<select>` or `<input type="color">`. Every dropdown in the app goes through `Dropdown`. The one exception in the code is the organisation analytics filter bar (`components/org-analytics/FilterBar.tsx`), whose selects and date inputs sit in plain GET forms inside `<details>` so the filters work without JavaScript. They use `controlClasses` and a visible label each ([UI patterns](/design/patterns#filters-in-the-address-bar)).
 
 ### ColorPicker
 
@@ -180,6 +182,8 @@ All built on Radix. Selected states use `border-primary` and `bg-primary`; the o
 ```
 
 From `components/registration/QuestionEditor.tsx`.
+
+When a `SwitchRow` turns a whole feature on or off, let the label say the current state, not the action. Super admin → Settings has a card titled "Count page visits and registration form use", and its switch reads "Page visits and registration form use are counted" or "… are not counted". The card's description says what is counted, what is never recorded, and that turning it off keeps the numbers already counted (`components/super-admin/PageAnalyticsControl.tsx`).
 
 ## Feedback and status
 
@@ -230,7 +234,7 @@ Give an empty state a next step. Organiser-facing surfaces such as the org page 
 
 `ProgressBar` takes `value`, `max`, `tone` (`accent`, `ink`, `success`, `warning`) and `label`. It renders `role="progressbar"` with the value attributes, and the fill animates its width over 360ms.
 
-`StatTile` is a label over a large Bricolage number (32px), with optional `hint`, `progress` and an `href` (renders a `Link`). `tone="attention"` gives the warm "needs you" tint.
+`StatTile` is a label over a large Bricolage number (32px), with optional `hint`, `progress` and an `href` (renders a `Link`). `tone="attention"` gives the warm "needs you" tint. `hint` takes any node: organisation analytics puts a short line and a `DeltaNote` comparison there ([UI patterns](/design/patterns#comparisons)).
 
 ```tsx
 <StatTile label="Outlier scores" value={initial.outliers.total} tone={initial.outliers.total > 0 ? "attention" : "default"} hint="Far from the other judges" />
@@ -346,6 +350,8 @@ A hook for "Load more" lists. It returns `{ listId, beforeLoadMore }`: put `id={
 ```
 
 From `components/event-dashboard/panels/JudgingPanelResults.tsx`. Always pass `label` for a table that can overflow. A person cell is an avatar, a name and the email once.
+
+Analytics cards use `Table` for full lists (the days and check-in lists under *How the door ran*, *Every event*, the group's events), but draw a compact plain `<table>` inside the card where a bordered box would nest a box in a box: *Compared with your other events*, *Where people stop* and the page-visit sources. Those wrap the table in their own `overflow-x-auto` with a `min-w-[28rem]` to `min-w-[30rem]` table, give it an `sr-only` `caption`, and use `th scope="col"` and `th scope="row"` like `Table` does.
 
 ## Invariants
 
