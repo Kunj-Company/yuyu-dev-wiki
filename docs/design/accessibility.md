@@ -13,6 +13,7 @@ Accessibility is a design principle, not a final pass: WCAG AA contrast, real fo
 | `components/ui/dialog.tsx` | `role="alertdialog"` confirmations, always-present dialog description |
 | `components/ui/table.tsx`, `tabs.tsx`, `page-number-pager.tsx`, `use-load-more-focus.ts` | Named regions, tab hints, `aria-current`, focus after load more |
 | `components/feedback/ToastProvider.tsx` | Live-region announcements |
+| `components/event-dashboard/analytics/AnalyticsSections.tsx`, `components/org-analytics/OrgAnalyticsSections.tsx`, `components/analytics/PageVisitsCard.tsx` | Charts with `sr-only` data tables, sortable table headers |
 | `lib/theme/accent.ts` | Contrast guard for organiser colours |
 | `tests/unit/frontend-boundaries.test.ts`, `accent-tokens.test.ts`, `brand-dot-grid.test.ts` | Tests that enforce the rules below |
 
@@ -27,7 +28,8 @@ Accessibility is a design principle, not a final pass: WCAG AA contrast, real fo
 | Visible focus on everything | One global `:focus-visible` rule plus the input styles |
 | Touch targets of at least 44px | `Button` `md` is 44px, `IconButton` `md` is 44px, tabs are 44px, pager buttons are 44px. Kiosk keys are larger (the brief says at least 64px) |
 | Live regions | Check-in results and toasts announce. See below |
-| Works at 360px | No horizontal page scroll. Tables scroll in their own box |
+| Works at 360px | No horizontal page scroll. Tables scroll in their own box, and page roots set `wrap-anywhere` so long user-written text breaks |
+| Charts have a text equivalent | Drawn charts are `aria-hidden` and followed by an `sr-only` table with the same numbers. See below |
 | Reduced motion | See below |
 | Colour mode | `prefers-color-scheme` drives the default theme, with a manual toggle |
 
@@ -84,6 +86,7 @@ Other conventions:
 | `Spinner` | `role="status"` only when given a `label`. Otherwise decorative |
 | Publishing summary | `role="status"` on the live summary line |
 | `DoorStationControls` | A polite, `sr-only` line while the station updates |
+| `PhoneNumberInput` country search | A polite, `sr-only` count of the countries found as you type |
 
 Don't use `alert()`. Use `useToast` or an inline `Callout` with a `role`.
 
@@ -97,6 +100,17 @@ Don't use `alert()`. Use `useToast` or an inline `Callout` with a `role`.
 - **Colour picker.** The saturation and brightness area works with arrow keys, and the hue is a Radix slider.
 - **Photo editor, badge designer, calendar.** Drag interactions have keyboard equivalents (arrow keys, Shift for bigger steps). The calendar's month buttons are `IconButton`s and its day cells set `aria-pressed`.
 - **Destructive dialogs** use `role="alertdialog"`. The type-to-confirm field is auto-focused.
+
+## Charts and data tables
+
+Analytics draws numbers as bars and columns, but the picture is never the only copy:
+
+- **Charts are decorative.** Bars, columns and dot charts are `aria-hidden`. Dot charts sit next to the number they illustrate, and each analytics chart is followed by a `<table className="sr-only">` with a `caption`, `th scope="col"` headers and a `th scope="row"` for each period, so a screen reader reads the data as a table. A `title` on each column gives the exact numbers to pointer users.
+- **Key figures are definition lists.** Stats above a chart are a `dl` with `dt` (label) and `dd` (number). They are shown number-first with `flex-col-reverse`, but read label-first.
+- **Colour has a label.** Every tone in a chart sits next to a written label and count, and each chart's caption says what the bars measure ("Each bar is measured against everyone who responded").
+- **Sortable columns** set `aria-sort` on the `TH` (`descending` on the sorted column, `none` on the others), with the sort control inside it. The arrow icon is `aria-hidden`.
+- **Grouped rows** use a heading row whose `TH` has `scope="colgroup"`, so assistive technology can tie each cell to its group.
+- **Truncated text keeps its full value** in a `title`, in table cells, sidebar rows, menus and one-line chips.
 
 ## Contrast
 

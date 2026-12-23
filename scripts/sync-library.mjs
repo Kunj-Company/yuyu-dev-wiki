@@ -28,6 +28,7 @@ const entries = [
   "components/chrome/OrganiserChrome.tsx",
   "components/chrome/SiteFooter.tsx",
   "components/chrome/SiteHeader.tsx",
+  "components/chrome/SourceCodeLink.tsx",
   "components/feedback/ToastProvider.tsx",
   "components/feedback/ConfirmationDialog.tsx",
   "components/help/mdx.tsx",

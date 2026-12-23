@@ -2,7 +2,7 @@
 
 Yuyu's design direction is called **A+ ("Commons, refined")**. This page covers the intent behind it, the voice rules for copy, and a quick guide to which pattern to reach for. The values themselves live in [Design tokens](/design/tokens), and the primary source is `docs/DESIGN.md` in the Yuyu repository (currently version 1.2).
 
-Yuyu is a free, open-source, self-hostable platform for running free community events: no tickets, payments or ad trackers. Most organisers are volunteers and small groups, not ops teams, and most attendees open an event link on a phone. The UI is designed for them.
+Yuyu is a free, open-source (AGPL-3.0-only), self-hostable platform for running free community events: no tickets, payments or ad trackers. Most organisers are volunteers and small groups, not ops teams, and most attendees open an event link on a phone. The UI is designed for them.
 
 ## Key files
 
