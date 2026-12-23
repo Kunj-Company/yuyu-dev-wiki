@@ -8,7 +8,7 @@ If you only need to read events or rosters for one organisation from a server, y
 
 | File in the Yuyu repository | Use |
 | --- | --- |
-| `docs/mobile-api.openapi.yaml` | OpenAPI 3.1. Authoritative for paths, bodies and response schemas. `info.version` is `1.0.0` and the server is `{baseUrl}` |
+| `docs/mobile-api.openapi.yaml` | OpenAPI 3.1. Authoritative for paths, bodies and response schemas. `info.version` is `1.5.0`, with the version history at the top of the file, and the server is `{baseUrl}` |
 | `docs/mobile-api-fixtures/*.json` | One example response per shape, all with the real envelope |
 | `docs/MOBILE_API.md` | Prose companion: per-endpoint behaviour, refusals, app links |
 | `tests/unit/mobile-api-contract.test.ts` | Fails if the spec, fixtures, server schemas and routes disagree, so the spec and fixtures are a reliable source of truth |
@@ -29,7 +29,7 @@ curl -sS https://yuyu.example/api/mobile/v1/auth/config
 { "ok": true, "data": { "instanceName": "Yuyu", "googleSignIn": { "enabled": true, "webClientId": "123.apps.googleusercontent.com" }, "signupEnabled": true, "baseUrl": "https://yuyu.example" } }
 ```
 
-(Values are illustrative. The fields are the `AuthConfig` schema.) Use `googleSignIn.enabled` to decide whether to show the Google button, and `signupEnabled` to decide whether to offer account creation. The mobile API has no registration endpoint, so a new account is created on the website. `instanceName` is hard-coded to `"Yuyu"` in `app/api/mobile/v1/auth/config/route.ts`, so do not treat it as a reliable display name for a fork.
+(Values are illustrative. The fields are the `AuthConfig` schema.) Use `googleSignIn.enabled` to decide whether to show the Google button, and `signupEnabled` to decide whether to offer account creation. The mobile API has no registration endpoint, so a new account is created on the website. `instanceName` is hard-coded to `"Yuyu"` in `app/api/mobile/v1/auth/config/route.ts`, even when a super-admin has given the instance its own name under **Super admin → Settings → Branding and home page**, so do not treat it as a reliable display name.
 
 Both official apps accept plain `http` only for local development hosts and require HTTPS for everything else. Do the same. See [Android and iOS apps](/build/mobile-apps).
 
@@ -39,6 +39,7 @@ Both official apps accept plain `http` only for local development hosts and requ
 | --- | --- | --- | --- |
 | Access | `yma_` plus 43 base64url characters | 15 minutes | `Authorization: Bearer yma_...` on every authenticated request |
 | Refresh | `ymr_` plus 43 base64url characters | 60 days, rotated on every use | Only in the body of `POST /auth/refresh` |
+| Session | | Ends 180 days after sign-in, however often it is refreshed | Both expiries in a `Session` never pass that point. Then the person signs in again |
 
 The server stores only SHA-256 digests. Treat both tokens as secrets: keep them in the platform's secure store (Keychain on iOS, an encrypted store on Android), never in logs, analytics or plain preferences.
 
@@ -59,7 +60,7 @@ Sign-in errors to handle:
 | `INVALID_REQUEST` | 400 | Show "Email or password is incorrect." (the server's message). It does not say which part was wrong |
 | `MFA_REQUIRED` | 401 | Returned only after a correct password. Ask for the TOTP code and send the same request again with `totp` |
 | `EMAIL_VERIFICATION_REQUIRED` | 403 | The person must verify their email on the website first |
-| `RATE_LIMITED` | 429 | Sign-in is limited to 10 requests per minute per IP. Honour `Retry-After` |
+| `RATE_LIMITED` | 429 | Show the message and honour `Retry-After`. Sign-in is limited to 10 requests a minute per client address, 10 per 10 minutes per account and address, and 600 an hour per account across all addresses. After 5 wrong two-step codes in a row the account waits 1 minute, doubling up to 15, and `Retry-After` carries that wait. |
 
 ### Google sign-in
 
@@ -67,7 +68,7 @@ Sign-in errors to handle:
 2. Ask Google's sign-in SDK for an **ID token** whose audience is `googleSignIn.webClientId`.
 3. `POST /auth/google` with `{ "idToken": "...", "deviceName"?, "platform"? }`. The response is a `Session`.
 
-The server verifies the signature against Google's keys, the issuer, expiry and `email_verified`, and checks the audience: the web client id, or one of the ids in `GOOGLE_MOBILE_CLIENT_IDS`. When that variable is set, a token issued for the web client id must also name one of the listed ids in `azp`. For your own client this means the instance operator has to add your Google OAuth client id to `GOOGLE_MOBILE_CLIENT_IDS` if it is set, and the Google Cloud project must contain a client for your app. A `403` means Google sign-in is not configured, account creation is disabled, or linking was refused. The Android README describes the operator side in "Setting up a Yuyu server for the app".
+The server verifies the signature against Google's keys, the issuer, expiry and `email_verified`, and checks the audience: the web client id, or one of the ids in `GOOGLE_MOBILE_CLIENT_IDS`. A token issued for the web client id must also name one of the listed ids in `azp`. **Mobile Google sign-in is off until the operator sets `GOOGLE_MOBILE_CLIENT_IDS`**: until then `/auth/config` reports it disabled and `/auth/google` answers `403`. For your own client this means the instance operator has to add your Google OAuth client id to that list, and the Google Cloud project must contain a client for your app. A `403` means Google sign-in is not configured, account creation is disabled, or linking was refused. Linking is refused when an existing password account has an unverified email, and when the person already has a password, or a different Google identity, and the address is not one Google is authoritative for (`@gmail.com`, `@googlemail.com`, or a Workspace domain that matches the email). Show the message and offer password sign-in. The Android README describes the operator side in "Setting up a Yuyu server for the app".
 
 ### Refresh, rotation and sign-out
 
@@ -82,10 +83,11 @@ curl -sS -X POST https://yuyu.example/api/mobile/v1/auth/refresh \
 Rules that come from the server:
 
 - **Refresh tokens rotate.** Save the new `Session` before doing anything else.
-- **Refresh in one place at a time.** Replaying the previous refresh token within 30 seconds of a rotation (for example after a lost response) returns a plain `401` and revokes nothing. Replaying a rotated-away token after that window **revokes the whole session**. Share one in-flight refresh between parallel requests.
+- **Refresh in one place at a time.** Replaying the token the latest rotation replaced, within 30 seconds of that rotation (for example after a lost response), returns a plain `401` and revokes nothing. Replaying **any** rotated-away token outside that window, even one from weeks ago, **revokes the whole session**, because the server keeps every replaced digest for the life of the session. Two refreshes racing with the same token cannot both win. Share one in-flight refresh between parallel requests, and across processes if your app has more than one (a background sync worker, for example).
 - **Only a definite rejection signs the user out.** Both official clients treat only a `401` from `/auth/refresh` as the end of the session. Offline errors, timeouts, `429` and `5xx` keep the session and surface as errors.
 - `UNAUTHENTICATED` covers a missing, expired, revoked or version-stale token. It cannot be told apart, by design.
-- Refresh is limited to 30 requests per minute per IP, and authenticated traffic to 300 per minute per user.
+- Refresh is limited to 30 requests per minute per client address, and authenticated traffic to 300 per minute per user. At the proxy, a request carrying a well-formed access token is counted per token rather than per address, so many door devices on one venue network do not throttle each other.
+- A session ends 180 days after sign-in. Refresh then answers `401` like any other refused token, so ask the person to sign in again.
 
 ### Device sessions
 
@@ -170,13 +172,14 @@ Paths are relative to `/api/mobile/v1`. The complete list with permissions is in
 | Sign in | `GET /auth/config`, `POST /auth/login` or `/auth/google`, `POST /auth/refresh`, `POST /auth/logout` |
 | Who am I | `GET /me` returns the user, organisations with roles, event collaborations with their permissions, and judging events. `PATCH /me` changes the display name |
 | Browse events | `GET /public/discover?limit=&cursor=` (limit 1 to 50), `GET /public/search?q=`, `GET /public/short/:code`, `GET /public/events/:orgSlug/:eventSlug` (an optional bearer personalises it) |
-| Register | `POST /rsvp` (optional bearer). Always solo on team events |
+| Register | `POST /rsvp` (optional bearer). Always solo on team events. A guest (no bearer) gets `rsvpId: ""` and `ticketToken: null` whatever the status, because the ticket is only emailed: show "Check your email", not a ticket. An event in an event group answers `PASS_REQUIRED`: open `event.eventGroup.url` (1.3.0) in a browser |
 | My tickets | `GET /me/registrations` (first 50 upcoming, past and certificates), `POST /me/registrations/:rsvpId/cancel` |
-| Live ticket | `GET /api/ticket/:token/status` and the server-sent events stream `GET /api/ticket/:token/events`. These are existing web routes with bare JSON bodies, not the envelope |
+| Live ticket | `GET /api/ticket/:token/status` and the server-sent events stream `GET /api/ticket/:token/events`. These are existing web routes with bare JSON bodies, not the envelope. At most 4 streams per ticket and 200 per client address stay open, so fall back to the status route on `429` |
+| Feedback | `GET /public/events/:orgSlug/:eventSlug/feedback`, then `POST /api/feedback` (a web route), both **with the bearer** when signed in: an invite-only event's form needs it, and only the signed-in person's own confirmed registration gets a certificate token in the answer. Send `Content-Type: application/json` and no `Origin` header |
 | Organiser | `GET /orgs/:orgSlug/events`, then guests, check-in, schedule and broadcast routes under `/orgs/:orgSlug/events/:eventId/...`. What a person may do is in `myPermissions` |
 | Judging | The `judging/*` routes under the event, for judges |
 
-Fixtures for these shapes: `session.json`, `me.json`, `registrations.json`, `public-event.json`, `org-events.json`, `org-event-detail.json`, `guests.json`, `check-in-preview.json`, `schedule.json`, `broadcasts-meta.json`, `registration-state.json` and the team and judging files.
+Fixtures for these shapes: `session.json`, `me.json`, `registrations.json`, `public-event.json`, `public-event-grouped.json`, `org-events.json`, `org-event-detail.json`, `guests.json`, `check-in-preview.json`, `check-in-daily.json`, `check-in-main-entry-note.json`, `check-in-stats-daily.json`, `lookup-daily.json`, `schedule.json`, `broadcasts-meta.json`, `registration-state.json` and the team and judging files.
 
 ::: tip Permissions only hide controls
 `myPermissions` and `EventPermissions` tell a client which buttons to show. The server re-checks every mutation. Handle `FORBIDDEN` (a visible event without the permission) and `NOT_FOUND` (anything outside what the caller can see, including other organisations) gracefully, and never treat a hidden control as security.
@@ -194,21 +197,39 @@ The status and `error.code` come from `MOBILE_ERROR_STATUS` in `lib/mobile/http.
 | `NOT_FOUND`, `NOT_VISIBLE` | Treat as "no longer available". Never reveal whether it exists |
 | `NEEDS_FORCE` | Show the reason, and retry the same check-in with `force: true` only after an explicit override |
 | `CONFLICT`, `CAPACITY_FULL`, `TEAM_*`, `JUDGING_CLOSED`, `INCOMPLETE_SCORES` | State conflicts. Refresh the screen's data |
-| `RATE_LIMITED` | Wait for `Retry-After` (60 seconds by default) |
+| `PASS_REQUIRED` | The event registers only through its event group. Send the person to the group page on the web |
+| `NOT_REGISTERED` | A valid event-group pass that is not registered for this event. Tell the door volunteer, do not retry |
+| `RATE_LIMITED` | Wait for `Retry-After`. It is 60 seconds by default, and the real wait for a second-factor lockout or a registration limit |
 | An unknown code | Fall back to the HTTP status. New codes are added within v1, and older clients see them as unknown |
-| Bad JSON from a proxy or a `5xx` without an envelope | Treat as a network error, not as a session end |
+| Bad JSON from a proxy or a `5xx` without an envelope | Treat as a network error, not as a session end. The proxy itself answers a plain-text `400 Bad request.` to a query value with a NUL byte |
+| Body too large | The mobile routes answer `400 INVALID_REQUEST` ("Request is too large.") above their limit: 256 KiB by default, 128 KiB for `POST /rsvp`, 16 KiB for sign-in, 4 KiB for refresh. The reused web routes answer `413` |
 
 Unknown paths under `/api/mobile/v1` return a JSON `NOT_FOUND` envelope, so a path typo does not look like a network failure.
 
 ## Offline and idempotency
 
-The mobile API has no `Idempotency-Key` header, and creation calls are not generically retry-safe. Design around that:
+Only one creation call takes an idempotency key, and the rest are not generically retry-safe. Design around that:
 
 - **Reads can be cached.** Responses are `no-store` for shared caches, so the cache is your client's own. The Android app, for example, caches the signed-in user's own tickets in Room.
-- **Check-in is the offline workflow.** `GET /orgs/:orgSlug/events/:eventId/check-in/roster` (for people with `CHECK_IN`) returns confirmed, waitlisted and pending guests with their ticket tokens. Store it encrypted, and delete it after the event. Queue scans while offline and upload them with `POST .../check-in/sync`: 1 to 500 entries of `{ rsvpId, checkedInAt, force?, clientMutationId? }`.
-- **What sync guarantees.** The server checks each entry. `syncedIds` were recorded, `alreadyCheckedInIds` were already checked in (so retrying a batch after a lost response is safe), and `failed` carries a per-entry `error`. A repeated `rsvpId` inside one batch fails. A `checkedInAt` outside the window from 24 hours before the start to the earlier of five minutes from now and one hour after the end also fails. `clientMutationId` (8 to 128 characters) is validated and accepted, but the observable idempotency comes from the check-in state, not from that id.
-- **Everything else.** Registration, approvals and similar calls are protected by server rules (duplicate-registration protection, status checks, capacity transactions), not by a request key. After an ambiguous failure, read the resource before you repeat a write.
+- **Check-in is the offline workflow.** `GET /orgs/:orgSlug/events/:eventId/check-in/roster` (for people with `CHECK_IN`) returns confirmed, waitlisted and pending guests. From contract 1.4.0, match scans against `ticketTokenHash` and `passScanCodeHash`: parse the scanned code as the server does for `rawInput`, take the SHA-256 of the exact value (UTF-8) as lowercase hex, and compare. Store only the hashes. The raw `ticketToken` and `passScanCode` in the roster are deprecated and will be removed, so do not build on them. Store the roster encrypted, and delete it after the event. Queue scans while offline and upload them with `POST .../check-in/sync`: 1 to 500 entries of `{ rsvpId, checkedInAt, force?, clientMutationId?, day? }`.
+- **What sync guarantees.** The server checks each entry. `syncedIds` were recorded, `alreadyCheckedInIds` were already checked in (so retrying a batch after a lost response is safe), and `failed` carries a per-entry `error`. On events with per-day check-in the answer also lists `completedMutationIds`, and `failed` entries carry `clientMutationId` and `day`, so the queue can be cleared per entry. A repeated entry inside one batch fails. A `checkedInAt` outside the window from 24 hours before the start to the earlier of five minutes from now and one hour after the end also fails. `clientMutationId` (8 to 128 characters) is optional, and the server makes one up when it is missing. Each entry that needs a write is charged to the caller's own sync allowance of 300 a minute, separate from live scans. Entries over it come back in `failed` with "Too many check-ins to sync at once. The rest will sync in a minute.", so keep them queued and send them again later.
+- **Broadcasts take an `Idempotency-Key` (1.5.0).** Make one key per message the organiser sends (8 to 100 characters of letters, digits, `-` and `_`), and send the same key when retrying that request. A retry with the same key and message returns the broadcast already queued instead of emailing everyone twice, and the same key with a different message is `409 CONFLICT`. An older server ignores the header.
+- **Everything else.** Registration, approvals and similar calls are protected by server rules (one registration per person per event, status checks, capacity transactions), not by a request key. After an ambiguous failure, read the resource before you repeat a write. A guest registration cannot be read back, because the answer has no registration id: the person checks their email.
 - **Do not put tokens in logs.** Access and refresh tokens, ticket tokens and station PINs must never be logged or persisted unencrypted.
+
+## Upgrading a client written for contract 1.0.0
+
+Every change since 1.0.0 is additive or keeps the old response shape, so an old client keeps working. These are the changes a client should make. The first three are the ones the server's `CHANGELOG.md` upgrade notes ask of the Android app:
+
+| Change | Why |
+| --- | --- |
+| Show "Check your email" after a guest registration, and never store an empty `rsvpId` | Guests no longer receive a ticket or registration id in the answer |
+| Send the bearer on the feedback form and on `POST /api/feedback` | Invite-only events now require it, and certificates come back at once only for the signed-in person's own registration |
+| Match offline scans against `ticketTokenHash` and `passScanCodeHash` | The raw roster tokens are deprecated and will be removed after the Android release that matches hashes |
+| Send an `Idempotency-Key` on broadcasts | A retried send no longer emails the audience twice |
+| Keep exactly one refresh in flight, and treat a refused refresh as the end of the session | Reuse of any old refresh token now revokes the session, and sessions end 180 days after sign-in |
+| Link `event.eventGroup.url`, show `notAtMainEntryToday`, and support `day` on per-day events | Event groups and per-day check-in (1.1.0 to 1.3.0) |
+| Treat a door-station `401` for an unknown or switched-off station as access lost | The station now answers those exactly like a wrong PIN |
 
 ## Generate and test with the spec and fixtures
 
@@ -250,7 +271,7 @@ Then decode each fixture with your own models and assert the fields you use. To 
 
 ### Keep your copy current
 
-Copy `docs/mobile-api.openapi.yaml` and `docs/mobile-api-fixtures/` from the Yuyu repository when you upgrade. The existing app repositories show why: their copies lag the server (the Android fixtures lack the team and judging files, for example). The version of the contract you build against is whatever your target instance runs, so keep the decoders lenient.
+Copy `docs/mobile-api.openapi.yaml` and `docs/mobile-api-fixtures/` from the Yuyu repository when you upgrade. The existing app repositories show why: a copy lags the server until someone syncs it. On 23 December 2026 the iOS repository's copy still predated the team, judging, per-day and event-group additions, while the Android copy had just been brought up to the server's `1.5.0`. The version of the contract you build against is whatever your target instance runs, so keep the decoders lenient.
 
 ## Links into the app
 
@@ -264,7 +285,10 @@ If your client opens Yuyu links, the server serves `GET /.well-known/assetlinks.
 - [ ] Only a rejected `/auth/refresh` signs the user out
 - [ ] `error.message` is shown, `fieldErrors` mapped, and unknown codes fall back to the status
 - [ ] Production decoders ignore unknown fields. Tests decode every fixture strictly
-- [ ] Offline check-in uses the roster and `check-in/sync`, and handles `alreadyCheckedInIds` and `failed`
+- [ ] Offline check-in uses the roster hashes and `check-in/sync`, stores no raw ticket codes, and handles `alreadyCheckedInIds`, `failed` and, on per-day events, `completedMutationIds`
+- [ ] A guest registration shows "Check your email", not a ticket
+- [ ] The bearer is sent on the feedback form and `POST /api/feedback`, and web routes get `Content-Type: application/json` and no `Origin`
+- [ ] Broadcast sends carry one `Idempotency-Key` per message
 - [ ] No permission decisions are made only on the client
 
 ## Further reading

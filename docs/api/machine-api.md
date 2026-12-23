@@ -26,6 +26,9 @@
 - JSON responses. Every response, including errors, carries `Cache-Control: no-store`.
 - Timestamps are ISO-8601 UTC strings. Event times come with an IANA `timezone`.
 - Unknown query parameters are rejected with `400 INVALID_REQUEST`, because the query schemas are `.strict()`. This also means a caller-supplied organisation id is refused, not ignored.
+- The proxy answers a few malformed requests before the API sees them, with a plain-text `400 Bad request.` rather than the JSON error: a query value containing a NUL byte, and a path containing a control character or one that cannot be percent-decoded.
+- Route handlers answer `405` to methods they do not export. Everything here is `GET`.
+- The API is bearer-only. It reads no cookies, so the same-origin guard of the website's cookie routes does not apply, and server-side callers send no `Origin` header.
 
 ## Authentication
 
@@ -88,7 +91,7 @@ Participants query parameters (`participantCollectionQuerySchema`):
 | `attendance` | `all`, `checked_in`, `not_checked_in` | `all` |
 | `include` | `attendance` | none |
 
-Only `CONFIRMED` RSVPs on standalone events are returned. Crew tickets are confirmed registrations, so they appear. Team membership is not exposed.
+Only `CONFIRMED` RSVPs on standalone events are returned. Crew tickets, event-group pass registrations and walk-in admissions are confirmed registrations, so they appear like any other. Nothing identifies a pass, a booking or a team. Events in an event group are one-off events and are listed like any other, and the event DTO has no group field.
 
 ### Response examples
 
@@ -137,7 +140,7 @@ Field lists are derived from `eventDtoSchema` and `participantDtoSchema` in `lib
 }
 ```
 
-`checkedInAt` is present only with `include=attendance`. `displayName` is the account name, else the guest name, else `Participant`. Participant data never includes email, user ids, registration answers, invitation data, feedback linkage, or ticket, check-in or certificate tokens.
+`checkedInAt` is present only with `include=attendance`. For an event with separate check-in for each day (`docs/DAILY_CHECK_IN.md`), `checkedInAt` is the earliest check-in on any day, and with `include=attendance` each participant also gets `dayCheckIns: [{ "date": "YYYY-MM-DD", "checkedInAt" }]`, one entry per day they were checked in, oldest first. Other events never carry the field. `displayName` is the account name, else the guest name, else `Participant`. Participant data never includes email, user ids, registration answers, invitation data, feedback linkage, or ticket, check-in or certificate tokens.
 
 ## Pagination
 
@@ -164,10 +167,12 @@ Every error has one shape:
 
 | Layer | Limit | Key |
 | --- | --- | --- |
-| Proxy `global` bucket (`proxy.ts`) | 300 requests per minute | Client IP. Applies to every `/api/*` path except `/api/health` (`proxy.ts`). Returns the `/api/v1` error shape |
+| Proxy `global` bucket (`proxy.ts`) | 300 requests per minute | Client address. Applies to every `/api/*` path except `/api/health`. Returns the `/api/v1` error shape |
 | `apiRead` bucket (`handleMachineApiRequest`) | 600 requests per minute | A hash of the **API client** id, so extra credentials on one client do not multiply capacity |
 
 The limiter is Redis-backed. In production it fails closed when Redis is unavailable.
+
+The client address is read only from the header a trusted proxy wrote (`lib/clientIp.ts`): `TRUSTED_PROXY_IP_HEADER` names it (`cf-connecting-ip`, `x-forwarded-for` or `x-real-ip`), and for `X-Forwarded-For` the entry `TRUSTED_PROXY_HOPS` places from the right is used (1 to 10, default 1). IPv6 clients are counted per /64. If the operator's proxy settings are wrong, every caller can share one bucket and get `429`s. See [Configuration](/reference/configuration).
 
 ## Invariants
 
@@ -178,7 +183,7 @@ The limiter is Redis-backed. In production it fails closed when Redis is unavail
 - **Attendance is disclosure.** Any attendance filter or field requires `participants:attendance:read`.
 - **Operational endpoints are separate.** `/api/health/db` and `/api/internal/outbox` use their own bearer secrets, not API credentials.
 
-Out of scope for v1: recurring series and occurrences, the RSVP workflow, contact data, registration answers, feedback, and any writes.
+Out of scope for v1: recurring series and occurrences, the RSVP workflow, contact data, registration answers, feedback, and any writes. Since November 2026 the only change to the API itself is the optional `dayCheckIns` for per-day check-in. Scopes, the other DTO fields and the error codes are unchanged. The December 2026 security release changed only what surrounds it: how the client address for the per-address limit is found, and the proxy's request checks above.
 
 ## Making changes
 

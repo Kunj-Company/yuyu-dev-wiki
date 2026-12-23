@@ -25,7 +25,7 @@ Yuyu is for **free** events. `CONTRIBUTING.md` says contributions that add payme
 1. **Read `AGENTS.md` in full.** `CLAUDE.md` is a short pointer to it plus a fast orientation, and says the same. It covers the Next.js 16 rules, product boundaries, the security and tenancy rules, data and background work, verification and branching.
 2. **Next.js 16 differs from older versions.** Before changing routing, caching, Server Actions, proxy behaviour, metadata or configuration, read the matching guide in `node_modules/next/dist/docs/`. `next dev` maintains the `nextjs-agent-rules` block at the top of `AGENTS.md`, so commit it with your work instead of removing it from a diff.
 3. **Read the page in `docs/` for the area you are changing**, and `prisma/schema.prisma` for data details: `ARCHITECTURE.md`, `ROUTES.md`, `SECURITY.md`, `CONFIGURATION.md`, `production-operations.md`, `TESTING.md`, `TEAMS.md`, `HACKATHON.md` and `PRODUCTION_RELEASE.md`. The matching wiki pages are the [architecture](/architecture/overview) and [features](/features/events-and-websites) sections.
-4. **Check `docs/DECISIONS.md`.** It records deliberate choices, including ones that undo earlier changes, so they are not reverted by accident. Newest first, each entry says what was decided, why, and what would have to change before revisiting it. The current entry, from 2026-11-03, fixes the outbox at one batch of 20 emails per pass after Gmail refused a burst of logins. If your change reverses a decision, say so in the pull request and add a new dated entry with the same four parts: decision, context, why this option, and not done yet.
+4. **Check `docs/DECISIONS.md`.** It records deliberate choices, including ones that undo earlier changes, so they are not reverted by accident. Newest first, each entry says what was decided, why, and what would have to change before revisiting it. The entries so far are about email delivery: the outbox sends 20 emails a minute by default after Gmail refused a burst of logins (2026-11-03), the rate is a setting with one pooled SMTP login per pass (2026-12-22), account email goes first and only pre-message SMTP failures skip the retry count (2026-12-23), and email takes turns between organisations with guest sign-up mail bounded (dated 2027-01-03, the date its migrations carry). If your change reverses a decision, say so in the pull request and add a new dated entry with the same four parts: decision, context, why this option, and not done yet.
 5. **Do not read, print or commit `.env` values.** Use `.env.example` for names. If a credential leaks into a chat, commit or log, rotate it.
 
 For a worked example of a complete change, see [Tutorial: add a feature end to end](/build/feature-tutorial).
@@ -40,7 +40,7 @@ Summarised from `AGENTS.md`, "Branching: one branch per feature, merged by pull 
 | `main` is the only integration branch | It is also the branch deployed to production. `staging` exists but is not touched unless someone asks |
 | Open a pull request into `main` | `gh pr create --base main`. Describe what changed and how you tested it |
 | Merge with a merge commit | `gh pr merge --merge`. Never squash or rebase, so the feature stays visible in history |
-| Merge only on green | The pull request's **CI** and **Quality gate** workflows must pass, after the full checks pass locally |
+| Merge only on green | The pull request's **CI** workflow (jobs `quality` and `migration-integrity`) and **Quality gate** workflow (job `verify`) must pass, after the full checks pass locally |
 | With several open pull requests | Merge one at a time and update or re-test the others against the new `main` |
 | Keep branches | Delete a merged branch only when asked |
 | Other sessions edit the tree | Commit with explicit paths. Do not sweep in or revert other people's uncommitted files. Use a worktree per branch: `git worktree add ../yuyu-<short-name> -b feat/<short-name> origin/main` |
@@ -56,14 +56,14 @@ At minimum, `CONTRIBUTING.md` asks for `npm run lint`, `npx tsc --noEmit` and `n
 | Authorisation, mutations, public routes, the APIs or deployment | The stronger checks: `npm run test:integration` against a disposable `TEST_DATABASE_URL`, and `npm run build` |
 | Routing, auth or public flows | `npm run test:e2e` |
 | Security, headers, auth, tickets or public flows | `npm run test:e2e:production` after a build |
-| The schema | A reviewed Prisma migration (never `db:push` for anything deployable), `npm run db:status`, `npm run db:verify`, the lock checklist in `docs/production-operations.md`, and rollback notes in `docs/PRODUCTION_RELEASE.md` for new enum values |
+| The schema | A reviewed Prisma migration (never `db:push` for anything deployable), named so its 14-digit timestamp sorts after the newest migration in `prisma/migrations/`, because some existing ones are dated in the future and `npm run db:migrate` uses the current time. Then `npm run db:status`, `npm run db:verify`, the lock checklist in `docs/production-operations.md`, and rollback notes in `docs/PRODUCTION_RELEASE.md` for new enum values. Never rename a migration that is already on `main` |
 | Production configuration | `npm run production:check` |
 | UI | `docs/DESIGN.md`, light and dark mode, a 360px-wide screen |
 | A help article | `npx vitest run tests/unit/help-content.test.ts` |
 
 The integration suite needs `TEST_DATABASE_URL` pointing at a separate, disposable database, never your development database and never production. Report any check you did not run, and why. Write test, release and upgrade reports to `test-reports/`, which is git-ignored.
 
-CI runs the same set and more (database drift, an image build with a smoke test, and the production end-to-end suite). The jobs are listed in [Development workflow](/start/workflow#what-ci-runs) and [CI/CD and image publishing](/deploy/ci-cd).
+CI runs the same set and more. On every pull request, the `quality` job runs `node scripts/check-migration-order.mjs origin/main` and fails when a new migration sorts before an existing one (run it locally too). It also runs `npm audit --omit=dev --audit-level=high`. `migration-integrity` applies every migration to an empty PostgreSQL 16 and runs `db:verify`. The **Quality gate** `verify` job adds database drift, coverage, the integration suite, `production:check`, an image build with a smoke test, and the production end-to-end suite. Every third-party action is pinned to a full commit SHA. The jobs are listed in [Development workflow](/start/workflow#what-ci-runs) and [CI/CD and image publishing](/deploy/ci-cd).
 
 ## Security checklist
 
@@ -78,7 +78,9 @@ Every change that touches data, mutations, public routes or configuration needs 
 - Email is queued in the outbox. A new bulk email kind is added to `BULK_OUTBOX_KINDS` in `lib/outbox.ts`, and a new kind is also listed in `OUTBOX_KINDS_ADDED_AFTER_1_0`, because the previous release fails unknown kinds permanently while both releases run.
 - Every `app/super-admin/**/page.tsx` calls `await requireSuperAdminMfa()` itself. `tests/unit/super-admin-page-guards.test.ts` enforces it.
 - Publication sets `Event.status = PUBLISHED` and `EventPage.isPublished` together in one transaction.
-- Do not loosen CSP nonces, security headers, trusted proxy-IP handling, Server Action origins, Redis fail-closed behaviour or production TLS checks without a documented security and deployment change.
+- A new state-changing route handler outside `app/api/mobile/v1/` needs a recorded decision in `tests/unit/same-origin-guard.test.ts`: `guarded` (it calls `lib/sameOriginGuard.ts`, and cookie routes also read bounded bodies through `lib/boundedBody.ts`), `same-origin` (the origin check only, as `/api/client-errors`), `authjs` (Auth.js checks its own CSRF token) or `bearer-secret` (a bearer secret and no cookie, as `/api/internal/outbox`). The mobile API handlers are bearer-authenticated and exempt.
+- A new top-level route is added to the reserved organisation slugs in `lib/reservedSlugs.ts`, or a unit test fails.
+- Do not loosen CSP nonces, security headers, trusted proxy-IP handling (`lib/clientIp.ts`), Server Action origins (`ALLOWED_ACTION_ORIGINS`), Redis fail-closed behaviour, the production secret and database-TLS start-up checks, or other production TLS checks without a documented security and deployment change.
 
 Smaller conventions that review will look for: Server Components by default, Zod validation at every boundary, UI-safe error messages, the project time-zone helpers for dates, `lib/sqlTimestamp.ts` for raw SQL timestamps, `lib/format/intlCache.ts` for formatters, singletons shared across Next.js bundles on `globalThis` under a `Symbol.for(...)` key, and animations that are restart-safe under React's double-invoked effects.
 

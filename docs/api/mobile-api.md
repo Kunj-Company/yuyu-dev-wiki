@@ -11,12 +11,14 @@
 | `lib/mobile/route.ts` | `mobileRoute` (public or optional auth) and `authedMobileRoute` (bearer required, per-user limit) |
 | `lib/mobile/eventRoute.ts` | `eventRoute`: an authed route scoped to one visible event, with an optional permission predicate |
 | `lib/mobile/judging.ts` | `judgingRoute` for judge-only routes |
-| `lib/mobile/http.ts` | Envelope (`mobileOk`, `mobileError`), error codes and statuses, `classifyActionError` |
+| `lib/mobile/http.ts` | Envelope (`mobileOk`, `mobileError`), error codes and statuses, `classifyActionError`, the bounded JSON reader `readJsonBody` |
 | `lib/mobile/schemas.ts` | Strict Zod response schemas |
 | `lib/mobile/dto.ts` | DTO builders and envelope schemas used by the contract test |
 | `lib/mobile/tokens.ts` | Token prefixes, TTLs, hashing, shape checks |
 | `lib/mobileAuth.ts` | `issueMobileSession`, `refreshMobileSession`, `requireMobileUser`, `optionalMobileUser`, `revokeMobileSession` |
 | `lib/mobile/organiser.ts` | `resolveEventContext` and `EventPermissions` |
+| `lib/rateLimitIdentity.ts` | Gives a well-formed access token its own proxy rate-limit bucket, keyed by the token's digest |
+| `lib/sameOriginGuard.ts`, `lib/boundedBody.ts` | Origin, content-type and body-size rules of the reused web routes (`POST /api/feedback`, `POST /api/check-in/station`) |
 | `docs/mobile-api.openapi.yaml` | OpenAPI 3.1 contract |
 | `docs/mobile-api-fixtures/*.json` | Example responses, validated by the contract test |
 | `tests/unit/mobile-api-contract.test.ts` | Spec, fixtures, Zod schemas and routes must agree |
@@ -30,6 +32,26 @@
 - Timestamps are ISO-8601 UTC. Event times include an IANA `timezone`.
 - Image and link URLs are absolute. Uploaded images are public derivatives served from `/api/uploads/...`.
 - Never log or persist access tokens, refresh tokens, ticket tokens or station PINs.
+- Request bodies are read with a size limit (`readJsonBody` in `lib/mobile/http.ts`): 256 KiB by default, 128 KiB on `POST /rsvp`, 16 KiB on `POST /auth/login` and `/auth/google`, and 4 KiB on `POST /auth/refresh`. A larger body, declared or streamed, is refused with `400 INVALID_REQUEST` ("Request is too large.") before it is parsed. The mobile routes answer in the envelope, so they never send `413`. Only the reused web routes below do.
+- The mobile routes need no `Origin` header and no cookies. Bearer-authenticated handlers are not covered by the same-origin guard of the cookie routes (`docs/SECURITY.md`).
+- Query values are refused with a plain-text `400` by the proxy when they contain a NUL byte, and so are paths containing a control character. The body is `Bad request.`, not the envelope.
+
+## Contract versions
+
+`info.version` in `docs/mobile-api.openapi.yaml` is **1.5.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.5.0 server. The history is at the top of the OpenAPI file:
+
+| Version | Adds | What a client should do |
+| --- | --- | --- |
+| 1.0.0 | The contract described on this page | |
+| 1.1.0 | Per-day check-in for multi-day events (`docs/DAILY_CHECK_IN.md`): an optional `day` on check-in requests, and per-day fields on responses (`dailyCheckIn`, `checkInDays`, `checkInDay`, `firstCheckedInAt`, `dayCheckIns`, roster `rosterDay`, `timezone`, `checkInDayStartMinute`, sync `completedMutationIds`) | Offer a day picker when `event.dailyCheckIn` is true. Older clients check people in for today |
+| 1.2.0 | `notAtMainEntryToday: true` on check-in results and previews at an event-group activity whose pass has no main-entry check-in today | Show it as a note. It never blocks entry |
+| 1.3.0 | `event.eventGroup` (`EventGroupLink`: `title`, absolute `url`, `entry` of `registration`, `walk_in` or `both`) on the public event, for an event in a published event group | Link to the group page. `registrationOpen` stays `false` and `POST /rsvp` still answers `PASS_REQUIRED` |
+| 1.4.0 | `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the raw value, lowercase hex) on offline roster rows. The raw `ticketToken` and `passScanCode` there are deprecated | Hash each parsed scan and match the hashes. Store only the hashes. The raw fields are removed after the Android release that matches hashes |
+| 1.5.0 | An optional `Idempotency-Key` request header on `POST …/broadcasts` | Send a new key per message, and the same key when retrying it |
+
+Event groups also added, without a version entry of their own, the error codes `PASS_REQUIRED` and `NOT_REGISTERED`, an optional `passScanCode` on roster rows and an optional roster flag `isGrouped`. Clients must ignore fields they do not know and fall back to the HTTP status for unknown codes.
+
+Behaviour also changed without a version bump in the December 2026 security release, because no field changed shape: guest registrations no longer return a ticket, invite-only feedback needs the bearer, refresh-token reuse is detected for the whole life of a session, sessions end 180 days after sign-in, and the door station answers 401 for a station that is off or unknown. Each is described below. The server's `CHANGELOG.md` ("Upgrade notes", item 13) lists them for app developers.
 
 ## Authentication
 
@@ -37,8 +59,9 @@
 | --- | --- | --- | --- |
 | Access | `yma_` + 43 base64url characters | 15 minutes (`ACCESS_TOKEN_TTL_MS`) | Sent as `Authorization: Bearer yma_…` |
 | Refresh | `ymr_` + 43 base64url characters | 60 days (`REFRESH_TOKEN_TTL_MS`) | Rotates on every refresh |
+| Session | | 180 days after sign-in (`MOBILE_SESSION_MAX_LIFETIME_MS`) | However often it is refreshed. Returned expiries never pass this point |
 
-Sessions are `MobileSession` rows that store only SHA-256 digests of the tokens. Each session is bound to the user's `sessionVersion`. A password change or reset, enabling or disabling MFA, or "sign out everywhere" bumps it, which invalidates mobile and web sessions together.
+Sessions are `MobileSession` rows that store only SHA-256 digests of the tokens. Each session is bound to the user's `sessionVersion`. A password change or reset, enabling or disabling MFA, or "sign out everywhere" bumps it, which invalidates mobile and web sessions together. Once a session reaches its 180-day limit, refresh answers `UNAUTHENTICATED` and the app must sign in again.
 
 ```mermaid
 sequenceDiagram
@@ -55,12 +78,21 @@ sequenceDiagram
   API-->>App: new Session
 ```
 
-Refresh reuse: if a refresh succeeded but the response was lost, retrying with the previous refresh token within 30 seconds (`REFRESH_REUSE_GRACE_MS`) gets a plain `UNAUTHENTICATED` without revoking anything. Presenting a rotated-away refresh token after that window revokes the whole session and is audited as `MOBILE_REFRESH_TOKEN_REUSED`. Client rule: on `401`, refresh once, then sign out.
+Refresh reuse (`refreshMobileSession` in `lib/mobileAuth.ts`):
+
+- If a refresh succeeded but the response was lost, retrying with the token that the latest rotation replaced, within 30 seconds of that rotation (`REFRESH_REUSE_GRACE_MS`), gets a plain `UNAUTHENTICATED` without revoking anything. The app should then use the newest tokens it holds, or sign in again.
+- Every replaced refresh-token digest is kept for the life of the session in `MobileRefreshTokenHistory`, written in the same transaction as the rotation. Presenting any of them outside that 30-second window revokes the whole session and is audited as `MOBILE_REFRESH_TOKEN_REUSED`.
+- Two requests that race with the same refresh token cannot both rotate it: the update matches on the presented digest, so one wins and the other gets `UNAUTHENTICATED`. A client must therefore send one refresh at a time.
+- Every refresh failure (unknown, expired, revoked, reused, version-stale, past the 180-day limit) is the same `UNAUTHENTICATED`. Client rule: on `401`, refresh once, then sign out only if the refresh itself is refused.
+
+Retention (`lib/retention.ts`) drops the history of revoked and expired sessions, and history rows rotated away longer ago than a refresh token lives (60 days). A replay of such an old token is then refused as unknown, without revoking the session.
 
 Sign-in sources:
 
-- `POST /auth/login` uses the same credential verifier as web sign-in (`lib/credentialsAuth.ts`). `totp` accepts an authenticator code or a recovery code. A bad credential or malformed body gets `INVALID_REQUEST` with "Email or password is incorrect.". `MFA_REQUIRED` is returned only after a correct password.
-- `POST /auth/google` takes `{ idToken }`. The token's signature is checked against Google's JWKS, along with the issuer, expiry, an `aud` that is the web client id or one of `GOOGLE_MOBILE_CLIENT_IDS` (with an `azp` check), and `email_verified`.
+- `POST /auth/login` uses the same credential verifier as web sign-in (`verifyPasswordCredentials` in `lib/credentialsAuth.ts`). `totp` accepts an authenticator code or a recovery code. A bad credential or malformed body gets `INVALID_REQUEST` with "Email or password is incorrect.". `MFA_REQUIRED` is returned only after a correct password. Sign-in limits and second-factor lockouts both answer `RATE_LIMITED`: after 5 wrong codes in a row the account waits 1 minute, doubling up to 15 minutes, and the answer carries that wait in `Retry-After` with the message "Too many incorrect codes. Try again in N minutes." (`lib/mfaLockout.ts`).
+- `POST /auth/google` takes `{ idToken }`. The token's signature is checked against Google's JWKS, along with the issuer, expiry and `email_verified`. `aud` must be the web client id or one of `GOOGLE_MOBILE_CLIENT_IDS`, and when it is the web client id, `azp` must be one of those mobile ids. **`GOOGLE_MOBILE_CLIENT_IDS` is required:** while it is unset the endpoint answers `FORBIDDEN` and `GET /auth/config` reports Google sign-in as disabled. The linking policy is the web's (`lib/googleSignIn.ts`): a Google identity links only to the account whose email equals the token's verified email, never to an existing password account whose email is unverified, and a first link to an account that has a password, or that is linked to another Google identity, also needs an address Google is authoritative for (`@gmail.com`, `@googlemail.com`, or a Workspace `hd` equal to the email's domain). Otherwise the answer is `FORBIDDEN` and the person signs in with their password. New links are audited as `GOOGLE_ACCOUNT_LINKED`.
+
+Only access-token and refresh-token failures share the generic `401`. The sign-in endpoints answer with their own codes, and an app should show their message rather than refresh or sign out.
 
 Session fixture (`docs/mobile-api-fixtures/session.json`):
 
@@ -112,8 +144,8 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `/public/search?q=` | none | Same predicate and 48-result cap as `GET /api/search`. Also subject to the per-IP `search` bucket (60 per minute) |
 | `GET` | `/public/short/:code` | none | Resolve a short link to `{ orgSlug, eventSlug }` |
 | `GET` | `/public/events/:orgSlug/:eventSlug` | Optional | Public event, registration form, programme, speakers |
-| `GET` | `/public/events/:orgSlug/:eventSlug/feedback` | none | Open feedback form definition |
-| `POST` | `/rsvp` | Optional | Register (same service and limits as `POST /api/rsvp`). Always solo on team events |
+| `GET` | `/public/events/:orgSlug/:eventSlug/feedback` | Optional | Open feedback form definition. Follows the event page's audience rule, so an invite-only event needs the invited user's bearer, and anything the caller may not see is `NOT_FOUND` |
+| `POST` | `/rsvp` | Optional | Register (same service and limits as `POST /api/rsvp`). Always solo on team events. A guest (no bearer) always gets `rsvpId: ""` and `ticketToken: null`: see [Guest registrations](#guest-registrations) |
 
 ### Organiser
 
@@ -134,11 +166,11 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `POST` | `…/check-in/undo` | `CHECK_IN` (core) | Undo a check-in |
 | `GET` | `…/check-in/lookup?q=` | `CHECK_IN` (core) | Name, email or team search, `q` 2 to 200 characters (up to 12 rows) |
 | `GET` | `…/check-in/stats` | `checkIn` | Confirmed, checked in, ten most recent |
-| `GET` | `…/check-in/roster` | `CHECK_IN` (core) | Offline roster including ticket tokens |
-| `POST` | `…/check-in/sync` | `CHECK_IN` (core) | Upload 1 to 500 offline check-ins |
+| `GET` | `…/check-in/roster` | `CHECK_IN` (core) | Offline roster with `ticketTokenHash` and `passScanCodeHash` (1.4.0), plus the deprecated raw `ticketToken` and `passScanCode` |
+| `POST` | `…/check-in/sync` | `CHECK_IN` (core) | Upload 1 to 500 offline check-ins. Each item that needs a write is charged to the caller's `checkinSync` allowance (300 a minute), and items over it come back in `failed` to retry later |
 | `GET` | `…/broadcasts/meta` | `sendEmails` | Templates, designs, placeholders, last 20 sends |
 | `POST` | `…/broadcasts/count`, `/preview`, `/test` | Admin (core) | Audience count, rendered preview, test to own inbox |
-| `POST` | `…/broadcasts` | Admin (core) | Queue a broadcast, returns `201` |
+| `POST` | `…/broadcasts` | Admin (core) | Queue a broadcast, returns `201`. Optional `Idempotency-Key` header (1.5.0) |
 | `GET` | `…/schedule` | Any organiser of the event | Programme with delays and effective times |
 | `POST` | `…/schedule/sessions/:sessionId/delay` | `PUBLISH_AND_SCHEDULE` or admin | Set a delay of 0 to 1440 minutes |
 | `POST` | `…/feedback/state` | Admin (core) | Open or close the feedback form |
@@ -159,7 +191,35 @@ All judging routes use `judgingRoute` (`resolveJudgeContext`: organisation owner
 | `PUT` | `…/judging/submissions/:submissionId/scores` | Save draft scores and comment |
 | `POST` | `…/judging/submissions/:submissionId/review` | Submit the review |
 
-These existing web endpoints are reused unchanged and keep their own response formats: `GET /api/ticket/:token/status`, `GET /api/ticket/:token/events` (SSE), `POST /api/feedback`, `GET /api/feedback/certificate/:token` and `POST /api/check-in/station`.
+### Reused web endpoints
+
+These existing web endpoints are reused and keep their own response formats, not the envelope: `GET /api/ticket/:token/status`, `GET /api/ticket/:token/events` (SSE), `POST /api/feedback`, `GET /api/feedback/certificate/:token` and `POST /api/check-in/station`.
+
+The two `POST`s are cookie routes for the website, so they are guarded against cross-site browser requests (`lib/sameOriginGuard.ts`) and read bounded bodies (`lib/boundedBody.ts`). What a native client must send:
+
+| Rule | Answer when broken |
+| --- | --- |
+| `Content-Type: application/json` (parameters such as `charset` are allowed) | `415` |
+| No `Origin` and no `Sec-Fetch-Site` header, which native HTTP clients do not send. A request with `Sec-Fetch-Site` other than `same-origin`, or an `Origin` other than the instance's own, is treated as cross-site | `403` |
+| A body of at most 128 KiB (`/api/feedback`) or 16 KiB (`/api/check-in/station`), declared or streamed | `413` |
+
+These answers are `{ "ok": false, "error": "<message>" }`. Other behaviour an app depends on:
+
+- **Feedback.** Send the bearer token on `POST /api/feedback`, as on the form endpoint. It opens an invite-only event's form, and on a certificate form it returns the certificate token for the signed-in user's own confirmed registration (or `"certificateNotice": "checked-in-only"` with a null token when the form gives certificates only to guests who checked in). Without the bearer, an invite-only event gets the same `400` as an event without an open form, and a typed `email` never returns a token: every address gets the same answer, and a matching registration's own address is emailed a signed link to claim the certificate (at most 3 a day per mailbox and event, `certificateMail`, and none while a link sent in the last day is still unclaimed). Too many submissions answer `429` "Too many attempts. Try again shortly." (the `feedback` bucket, 8 a minute per client address and per typed email), without `Retry-After`. Older builds that post without the bearer keep working for public events.
+- **Door station.** An unknown event, a station that is off or has expired, and a draft, offline or cancelled event all answer exactly like a wrong PIN, with `401`, which apps already treat as access lost. `429` answers carry `Retry-After: 60`. Station search needs a name or one whole email address. Keep a separate cookie jar per station.
+- **Live ticket.** Everything under `/api/ticket/:token/` is sent with `Referrer-Policy: no-referrer`. At most 4 live streams per ticket are kept (a new one replaces the oldest) and 200 per client address (`429` beyond that), so fall back to the status route and back off.
+
+### Guest registrations
+
+`POST /rsvp` without a bearer is the guest flow. Since the December 2026 security release a guest's answer never contains the registration id or the ticket, which go only to the email address:
+
+```json
+{ "ok": true, "data": { "rsvpId": "", "status": "CONFIRMED", "ticketToken": null } }
+```
+
+A new address, an address already registered for the event (any letter case) and an address that belongs to an account all get the same answer, with the status a new registration would get. No second registration is made. A registered address is emailed its ticket again, and an account's address gets a "sign in to register" email, at most once per address and event every 15 minutes (`registrationNotice`). So a client must not read a guest's `CONFIRMED` as "you have a ticket": show a neutral "Check your email" message naming the address, and never store the empty `rsvpId`. Signed-in callers are unchanged: they get their own `rsvpId` and, when `CONFIRMED`, their ticket. One who is already registered, by account or by the account's email, gets `CONFLICT`.
+
+Every `POST /rsvp`, signed in or not, counts against `rsvpIp` (100 a minute per client address). A request with a guest email also counts against `rsvpEmail` (10 a minute per mailbox, ignoring `+tags` and Gmail dots) and `rsvpIpDaily` (1,000 a day per client address). `RATE_LIMITED` carries `Retry-After`: 60 for the minute limits, and the time left in the day for the daily one. An event in an event group answers `PASS_REQUIRED`, and a teams-only event `TEAM_REQUIRED`.
 
 ### Example: guest list
 
@@ -208,6 +268,18 @@ The body must contain exactly one of `rawInput` and `rsvpId`. Check-in by `rawIn
 }
 ```
 
+A valid event-group pass that has no registration at this event answers `NOT_REGISTERED` (409). Passes from other groups or organisations get the unknown-ticket answer.
+
+### Offline roster and sync
+
+`GET …/check-in/roster` returns confirmed, waitlisted and pending guests. From contract 1.4.0 each row carries `ticketTokenHash` and, for an event-group pass registration, `passScanCodeHash`: the SHA-256 of the exact raw value (UTF-8), as lowercase hex. Parse a scan exactly as for `rawInput`, hash the result and compare it with both hashes, and store only the hashes. The raw `ticketToken` and `passScanCode` are still sent for older apps but are deprecated, because they are a bearer capability (open and cancel the ticket) that a door volunteer's device does not need. The web offline desk already receives only the hashes. `isGrouped: true` on the roster means a pass-shaped code that matches no row should be checked online.
+
+`POST …/check-in/sync` takes 1 to 500 items of `{ rsvpId, checkedInAt, force?, clientMutationId?, day? }`. The server generates a `clientMutationId` when the app sends none. Items already checked in (for their day) are answered from one read without a write. Every item that needs a write is charged to the caller's `checkinSync` allowance (300 a minute per user, kept apart from live scans so a backlog never refuses them). Items beyond it come back in `failed` with "Too many check-ins to sync at once. The rest will sync in a minute." and nothing is written for them, so keep them queued and send them again later. A `checkedInAt` earlier than 24 hours before the start, or later than the earlier of five minutes from now and one hour after the end, fails as outside the operating window.
+
+### Broadcast idempotency (1.5.0)
+
+`POST …/broadcasts` accepts an optional `Idempotency-Key` header: 8 to 100 characters of `A-Z`, `a-z`, `0-9`, `-` and `_`. Make a new key for each message the organiser sends and reuse it when retrying that send. A retry with the same key and message returns `201` with the broadcast already queued (the same `broadcastId`) instead of emailing the audience again. The same key with a different message is `409 CONFLICT`, and a malformed key is `400 INVALID_REQUEST`. Without the header every request queues a new broadcast. A key belongs to one event and one sender (unique on `eventId`, `createdByUserId` and `idempotencyKey`, migration `20270103000600_broadcast_idempotency`). A matching replay is answered before the `broadcast` rate limit, so a retry is not charged against the 10 sends an hour.
+
 ## Errors
 
 From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:
@@ -224,29 +296,37 @@ From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:
 | `CONFLICT` | 409 | State conflict (default for unclassified core refusals) |
 | `NEEDS_FORCE` | 409 | Check-in override available. Retry with `force: true` |
 | `TEAM_REQUIRED` | 409 | `POST /rsvp` on a teams-only event |
+| `PASS_REQUIRED` | 409 | `POST /rsvp` on an event in an event group, which registers only through the group's web page. When the group is published the message ends with its address |
+| `NOT_REGISTERED` | 409 | Check-in scan or preview of a valid event-group pass that is not registered for this event |
 | `TEAM_MEMBER` | 409 | Individual change on a team member |
 | `TEAM_INCOMPLETE` | 409 | Team below minimum size |
 | `CAPACITY_FULL` | 409 | No free unit |
 | `JUDGING_CLOSED` | 409 | Judging not `OPEN` |
 | `INCOMPLETE_SCORES` | 409 | Review submitted before every criterion is scored |
-| `RATE_LIMITED` | 429 | With `Retry-After` (60 by default) |
+| `RATE_LIMITED` | 429 | With `Retry-After`: 60 by default, or the actual wait (a second-factor lockout, a registration limit) |
 | `INTERNAL_ERROR` | 500 | Unexpected exception, logged by category only |
 
 ```json
 { "ok": false, "error": { "code": "INVALID_REQUEST", "message": "Invalid input.", "fieldErrors": { "name": ["Name is required"] } } }
 ```
 
-Core functions return UI-safe messages. `classifyActionError` maps them to codes, passing explicit codes (`TEAM_*`, `CAPACITY_FULL`, judging codes) through unchanged. Older apps see newer codes as unknown codes with the usual HTTP status.
+Core functions return UI-safe messages. `classifyActionError` maps them to codes, passing explicit codes (`TEAM_*`, `PASS_REQUIRED`, `NOT_REGISTERED`, `CAPACITY_FULL`, judging codes) through unchanged. Older apps see newer codes as unknown codes with the usual HTTP status.
+
+Validation refusals added in the December 2026 security release, all `INVALID_REQUEST`: an out-of-range list cursor (instead of a server error), and a profile name (`PATCH /me`) containing control characters or `<` and `>` ("Enter a valid name"). The guest-list search (`GET …/guests?q=`) treats `%`, `_` and `\` literally.
 
 ## Rate limits and pagination
 
 | Layer | Limit |
 | --- | --- |
-| Proxy `global` (per IP) | 300 per minute on every `/api/*` path except `/api/health`, returned in the mobile envelope |
-| Proxy `auth` (per IP) | 10 per minute on `POST /auth/login` and `POST /auth/google` |
-| `mobileAuth` (per IP) | 30 per minute on `POST /auth/refresh` |
+| Proxy, no well-formed access token | `global`: 300 per minute per client address, on every `/api/*` path except `/api/health`, returned in the mobile envelope |
+| Proxy, well-formed `yma_` access token | `globalVerified`: 600 per minute per token, keyed by the token's digest (`lib/rateLimitIdentity.ts`), under a `verifiedIp` ceiling of 3,000 per minute per client address. The token is not verified at this point, so a made-up one gains a bucket and nothing else. This keeps one venue network from throttling every door device |
+| Proxy `auth` (per address) | 10 per minute on `POST /auth/login` and `POST /auth/google` |
+| Password sign-in (`checkSignInRateLimit`) | Shared with the web: `signInAccountClient`, 10 per 10 minutes per account and client address (IPv6 per /48), then `signInAccount`, 600 per hour per account across all addresses. |
+| `mobileAuth` (per address) | 30 per minute on `POST /auth/refresh` |
 | `mobileApi` (per user) | 300 authenticated requests per minute, keyed by a hash of the user id |
-| Operation buckets | Each core keeps its website limit (`checkin`, `rsvp`, `broadcast`, `search`, `action`…) |
+| Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`…) |
+
+Every per-address limit reads the client address from the trusted proxy header only (`lib/clientIp.ts`, `TRUSTED_PROXY_IP_HEADER` and `TRUSTED_PROXY_HOPS`) and groups IPv6 clients by /64. In production these limits fail closed: while Redis is unavailable, limited requests are refused rather than allowed.
 
 Collections that return `nextCursor` use opaque cursors. Send the value back unchanged, and treat `null` as the end of the collection. `/me/registrations` returns only the first page of each section.
 
@@ -266,7 +346,11 @@ The OpenAPI file, the fixtures, the server Zod schemas and the route tree must a
 | `tests/unit/mobile-http.test.ts`, `mobile-catch-all.test.ts` | Envelope, code mapping, JSON 404 |
 | `tests/unit/mobile-dto.test.ts`, `mobile-teams-judging-dto.test.ts` | Forbidden-field regressions in DTOs |
 | `tests/unit/mobile-app-links.test.ts` | `assetlinks.json` and `apple-app-site-association` |
+| `tests/unit/mobile-google-availability.test.ts`, `mobile-event-group-link.test.ts` | Google sign-in off without `GOOGLE_MOBILE_CLIENT_IDS`, the 1.3.0 event-group link |
+| `tests/unit/rate-limit-identity.test.ts`, `sign-in-rate-limit.test.ts` | Per-token proxy buckets, the shared sign-in limits |
 | `tests/integration/mobile-api.db.test.ts`, `mobile-teams-judging.db.test.ts` | Sign-in, refresh, cross-tenant `NOT_FOUND`, `CHECK_IN`-only collaborators, ticket-token ownership |
+| `tests/integration/mobile-refresh-reuse.db.test.ts` | Reuse of any rotated-away refresh token, the 30-second window, concurrent refreshes, the 180-day limit, retention |
+| `tests/integration/daily-check-in-mobile.db.test.ts`, `broadcast-idempotency.db.test.ts` | Per-day check-in over the mobile API, broadcast `Idempotency-Key` |
 
 ```bash
 npx vitest run tests/unit/mobile-api-contract.test.ts tests/unit/mobile-*.test.ts
@@ -277,7 +361,7 @@ TEST_DATABASE_URL="postgresql://yuyu:yuyu_dev@localhost:5432/yuyu_test" npm run 
 
 - **Every mutation goes through the shared core.** Never reimplement a rule in a mobile route. Call the `lib/core/*` function the Server Action uses. See [Mutation cores](/architecture/mutation-cores).
 - **Invisible means `NOT_FOUND`.** `eventRoute` returns `NOT_FOUND` for events the caller cannot see on the dashboard, and `FORBIDDEN` only for a visible event without the permission.
-- **Responses are strict DTOs.** Build responses through `lib/mobile/dto.ts` and `lib/mobile/schemas.ts`. Never return hashes, MFA material or other people's ticket tokens. Ticket tokens go only to their owner and, through the roster, to `CHECK_IN` holders.
+- **Responses are strict DTOs.** Build responses through `lib/mobile/dto.ts` and `lib/mobile/schemas.ts`. Never return password or token hashes, MFA material or other people's ticket tokens. Ticket tokens go only to their owner and, through the roster, to `CHECK_IN` holders, where they are deprecated in favour of `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the scanned value, which is not a credential). A guest registration's answer never carries a ticket or a registration id.
 - **Spec, fixtures and routes change together.** The contract test fails otherwise.
 - **Changes are additive within v1.** Add optional fields and new codes rather than changing existing ones, because older apps stay in the wild.
 
@@ -288,7 +372,7 @@ To add an endpoint, follow [Extend the APIs](/guides/extend-the-apis):
 1. Write or reuse the core function in `lib/core/`.
 2. Add the response schema to `lib/mobile/schemas.ts` and a DTO builder to `lib/mobile/dto.ts`.
 3. Create the route under `app/api/mobile/v1/` using `mobileRoute`, `authedMobileRoute`, `eventRoute` or `judgingRoute`. Parse bodies with `parseJsonBody` and map failures with `mobileActionError`.
-4. Add the path and component to `docs/mobile-api.openapi.yaml`, add a fixture to `docs/mobile-api-fixtures/`, and register it in the `fixtures` list in the contract test.
+4. Add the path and component to `docs/mobile-api.openapi.yaml`, add a fixture to `docs/mobile-api-fixtures/`, and register it in the `fixtures` list in the contract test. Additions that apps can see have so far each bumped the minor `info.version` and added a line to the version history at the top of the file.
 5. Update `docs/MOBILE_API.md` and run the contract test.
 
 ## Further reading

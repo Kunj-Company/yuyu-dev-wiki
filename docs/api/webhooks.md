@@ -1,6 +1,6 @@
 # Organisation webhooks
 
-Organisation owners and admins can register HTTPS endpoints that receive a signed `POST` shortly after something happens in their organisation: a registration, a status change, a check-in, a publish or cancellation, or a feedback submission. Delivery is asynchronous and durable. The request path only inserts queue rows after its transaction commits, and the existing outbox worker sends them with retries. This page is for integrators who build a receiver and for contributors who change the emitter.
+Organisation owners and admins can register HTTPS endpoints that receive a signed `POST` shortly after something happens in their organisation: a registration, a status change, a check-in, a publish or cancellation, or a feedback submission. Delivery is asynchronous and durable. The request path only inserts queue rows after its transaction commits, and a one-minute delivery timer in every app process, beside the email outbox, sends them with retries. This page is for integrators who build a receiver and for contributors who change the emitter.
 
 ## Key files
 
@@ -15,7 +15,8 @@ Organisation owners and admins can register HTTPS endpoints that receive a signe
 | `lib/webhooks/urlSafety.ts` | SSRF rules, DNS resolution and the pinned `lookup` |
 | `lib/webhooks/management.ts` | Read models for the settings UI |
 | `app/actions/webhooks.ts` | Server Actions: create, update, delete, rotate, enable, test, redeliver |
-| `lib/outboxWorker.ts` | Calls `deliverWebhookBatch()` on every scheduler pass |
+| `lib/outboxWorker.ts` | `runWebhookPass()` on its own one-minute timer beside the email drain, and in `runOutboxScheduler` for the recovery route |
+| `lib/deliveryTurn.ts` | `DeliveryTurn` bookkeeping, so deliveries take turns between organisations |
 | `prisma/schema.prisma` | `WebhookEndpoint`, `WebhookDelivery`, `WebhookDeliveryStatus` |
 
 ## Managing endpoints
@@ -32,6 +33,7 @@ Endpoints are managed at **Settings → Webhooks** (`/dashboard/:orgSlug/setting
 | Redeliver | Resends a delivery with the same event id |
 | History | The endpoint page lists the last 50 deliveries. Rows older than 30 days are purged |
 | Rate limits | `webhookManage` 30 per minute (changes), `webhookTest` 20 per hour (test sends and redeliveries) |
+| Recent sign-in | Creating an endpoint, changing its URL or event types, rotating its secret and turning it back on need a sign-in within the last 10 minutes (`hasRecentAuthentication` in `lib/reauth.ts`). Otherwise the action answers "For security, sign in again before changing where webhooks are sent." and the form offers **Sign in again**. Editing only the description, turning an endpoint off, deleting it, sending a test and redelivering do not need it |
 
 Changes are audited as `WEBHOOK_ENDPOINT_CREATED`, `WEBHOOK_ENDPOINT_UPDATED`, `WEBHOOK_SECRET_ROTATED`, `WEBHOOK_ENDPOINT_ENABLED`, `WEBHOOK_ENDPOINT_DISABLED`, `WEBHOOK_ENDPOINT_DELETED` and `WEBHOOK_ENDPOINT_AUTO_DISABLED`. Audit metadata records the host only, never the path, query or secret.
 
@@ -39,7 +41,7 @@ Changes are audited as `WEBHOOK_ENDPOINT_CREATED`, `WEBHOOK_ENDPOINT_UPDATED`, `
 
 | Type | Sent when |
 | --- | --- |
-| `registration.created` | Someone registers (confirmed, waitlisted or pending approval), or an organiser adds a guest |
+| `registration.created` | Someone registers (confirmed, waitlisted or pending approval), or an organiser adds a guest. An event-group booking sends one per event it registers a pass for, as does adding events from the booking's manage page. The payload never identifies the pass, the booking or its contact |
 | `registration.status_changed` | Approve, decline (`REJECTED`), re-accept, waitlist promotion (manual or automatic), attendee cancellation (`CANCELLED`), organiser removal (`REMOVED`), or **Undo**. Whole-team changes send one event per member |
 | `checkin.created` | An entrance check-in (desk, scan, door station, offline sync or mobile app) |
 | `checkin.undone` | An entrance check-in is undone |
@@ -104,11 +106,13 @@ The `registration` object (`webhookRegistrationSchema`). `displayName` falls bac
 | --- | --- |
 | `registration.created` | `{ event, registration }` |
 | `registration.status_changed` | `{ event, registration, previousStatus }`. `previousStatus` may be `null` |
-| `checkin.created` | `{ event, registration, checkedInAt }` |
-| `checkin.undone` | `{ event, registration, undoneAt }` |
+| `checkin.created` | `{ event, registration, checkedInAt, day? }` |
+| `checkin.undone` | `{ event, registration, undoneAt, day? }` |
 | `event.published`, `event.cancelled` | `{ event: { ...event, status }, previousStatus }`. Statuses are `DRAFT`, `PUBLISHED`, `HIDDEN`, `CANCELLED`. `previousStatus` is `null` for an event created in that state |
 | `feedback.submitted` | `{ event, feedback: { id, submittedAt } }` |
 | `ping` | `{ endpointId, message }` |
+
+For events with **Separate check-in for each day** (`docs/DAILY_CHECK_IN.md`), `checkin.created` and `checkin.undone` also carry `day: { date, number }` (`webhookCheckInDaySchema`): the event day the check-in counts for, where `date` is `YYYY-MM-DD` in the event's operating day and `number` is 1 for the first day. The day is fixed when the check-in is committed. Other events' payloads have no `day` key at all. For a per-day event, `registration.checkedInAt` is the person's earliest check-in on any day.
 
 ::: warning Privacy line
 Payloads never contain email addresses or other contact details, user ids, registration or feedback answers, or ticket, check-in, certificate or invitation links and tokens. Look contact details up in Yuyu (for example the attendee CSV) when you need them. `tests/unit/webhooks.test.ts` fails if such a field could appear.
@@ -161,7 +165,7 @@ app.post("/yuyu-webhooks", express.raw({ type: "application/json" }), (req, res)
   const raw = (req.body as Buffer).toString("utf8"); // verify the raw bytes, before JSON.parse
   if (!verifyYuyuSignature(process.env.YUYU_WEBHOOK_SECRET!, req.get("x-yuyu-signature"), raw)) return res.sendStatus(400);
   const event = JSON.parse(raw) as { id: string; type: string; data: unknown };
-  res.sendStatus(204); // answer within 10 seconds, then work asynchronously
+  res.sendStatus(204); // answer within 5 seconds, then work asynchronously
   // queue(event): de-duplicate on event.id
 });
 ```
@@ -171,17 +175,19 @@ Receiver rules:
 - Verify against the raw body. Re-serialised JSON will not match.
 - De-duplicate on `id` (also in `x-yuyu-event-id`). Retries and **Redeliver** reuse it.
 - Deliveries can arrive out of order and, rarely, more than once. Order by `createdAt` and the resource's own timestamps.
-- Reply with any `2xx` within 10 seconds.
+- Reply with any `2xx` within 5 seconds. A `2xx` slower than that is kept as delivered but counts against the endpoint (below), and the hard timeout is 10 seconds.
 
 ## Delivery, retries and auto-disable
 
 ```mermaid
 flowchart LR
   E["emitWebhookEvent"] --> Q[("WebhookDelivery PENDING")]
-  Q -->|"claim up to 25, SKIP LOCKED"| S["SSRF re-check and pinned DNS"]
+  Q -->|"claim up to 25, taking turns between organisations, SKIP LOCKED"| S["SSRF re-check and pinned DNS"]
   S --> H["HTTPS POST, 10 s timeout"]
-  H -->|"2xx"| OK["SUCCEEDED, reset failure counter"]
+  H -->|"2xx within 5 s"| OK["SUCCEEDED, reset failure counter"]
+  H -->|"2xx after 5 s"| SL["SUCCEEDED, Slow reply, counts as a failure"]
   H -->|"other"| R["PENDING with backoff"]
+  SL -->|"20 consecutive"| AD
   R -->|"8th failure"| F["FAILED, Redeliver to retry"]
   R -->|"20 consecutive failures"| AD["Endpoint auto-disabled"]
 ```
@@ -193,13 +199,17 @@ flowchart LR
 | Redirects | Not followed. A `3xx` is a failure ("Redirect not followed") | `deliverClaimed` |
 | Attempts | 8 | `WEBHOOK_MAX_ATTEMPTS` |
 | Backoff after attempt n | 1 min, 5 min, 30 min, 1 h, 3 h, 6 h, 12 h, each with ±20% jitter | `WEBHOOK_RETRY_DELAYS_MS`, `webhookRetryDelayMs` |
-| Auto-disable | After 20 consecutive failed attempts across the endpoint. Any success resets the counter | `WEBHOOK_AUTO_DISABLE_AFTER` |
-| Batch per pass | 25 rows, 5 concurrently | `BATCH_SIZE`, `CONCURRENCY` |
+| Slow reply | A `2xx` more than 5 s after the request was sent (DNS, connection and TLS set-up not counted) is delivered and not retried, but marked `Slow reply (n s)` and counted as a failure of the endpoint | `WEBHOOK_SLOW_SUCCESS_MS` |
+| Auto-disable | After 20 consecutive failed attempts or slow replies across the endpoint. Any other success resets the counter | `WEBHOOK_AUTO_DISABLE_AFTER` |
+| Batch per pass | 25 rows, 5 concurrently, taking turns between organisations | `BATCH_SIZE`, `CONCURRENCY`, `claimDeliveries` |
+| Schedule | Every minute in every app process, on a timer of its own beside the email outbox, and in `POST /api/internal/outbox` | `startOutboxWorker`, `runWebhookPass` |
 | Stale lease | A `PROCESSING` row locked for more than 5 minutes goes back to `PENDING` | `STALE_LEASE_MS` |
 | Stored error | Short redacted summary, at most 300 characters. The response excerpt is redacted to 120 characters | `describeWebhookFailure`, `redactAlertText` |
 | Retention | 30 days | `WEBHOOK_DELIVERY_RETENTION_DAYS` |
 
-When an endpoint is auto-disabled, its queued deliveries are marked failed and nothing is emailed. The state shows in Settings. To recover, fix the receiver, use **Send test**, then **Enable** (which resets the counter) and redeliver what you need. A secret that the current `MFA_ENCRYPTION_KEY` cannot decrypt fails the delivery permanently with "Signing secret unreadable", but does not count against the endpoint. Rotate the secret to fix it.
+**Fairness.** Each pass takes turns between organisations: every organisation's oldest due delivery, then every one's second, and so on, with the organisation served least recently first (`DeliveryTurn`, queue `webhook`, migration `20270103000500_outbox_organisation`). One organisation's backlog or slow receiver therefore never holds back another's deliveries, and with more organisations than a pass holds, each is reached within a few passes. Webhooks run on their own timer, never after the email drain, so a slow receiver (25 deliveries, 5 at a time, up to 10 s each) cannot delay email. The slow-reply rule exists for the same reason: a receiver that always answers just under the timeout would otherwise hold delivery slots for ever.
+
+When an endpoint is auto-disabled, its queued deliveries are marked failed and nothing is emailed. The state shows in Settings. To recover, fix the receiver, use **Send test**, then **Enable** (which resets the counter and needs a recent sign-in) and redeliver what you need. A secret that the current `MFA_ENCRYPTION_KEY` cannot decrypt fails the delivery permanently with "Signing secret unreadable", but does not count against the endpoint. Rotate the secret to fix it.
 
 ## SSRF rules (`lib/webhooks/urlSafety.ts`)
 
@@ -209,6 +219,7 @@ Webhook URLs are entered by tenant admins, so Yuyu only sends to the public inte
 - No user name or password in the URL. A `#fragment` is dropped.
 - Refused host names: `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, `*.localdomain` and single-label names. IP literals in any form are refused, including decimal, hex, octal, IPv6 and IPv4-mapped IPv6.
 - Every resolved address must be public unicast (`isBlockedWebhookAddress`). Blocked IPv4 ranges include `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16` (including the metadata service), `172.16/12`, `192.168/16`, the documentation and benchmarking ranges, multicast and reserved. In IPv6, anything outside `2000::/3` is blocked, along with `2001::/23`, documentation prefixes, and IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) forms of a blocked IPv4 address. If **any** resolved address is blocked, the host is refused.
+- When a URL is saved, a host that resolves to a blocked address and a host that does not resolve get the same message, "Use a public host name that resolves to a public address.", so the form cannot be used to learn which names exist inside the server's network. The server log keeps the distinction, without the host name.
 - The request connects only to the address that was just vetted (`pinnedLookup` on Node's `http`/`https` client). This defeats DNS rebinding. TLS still verifies the certificate against the host name.
 
 `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1` allows `http://` and private or loopback receivers on any port in development and tests (`webhookPrivateTargetsAllowed`). Credentials in the URL are still refused. A production server ignores the flag unless `CI=true` and `ALLOW_INSECURE_PRODUCTION_TESTS=1` are both set, and `npm run production:check` fails when it is set.
@@ -230,7 +241,7 @@ To add an event type, follow [Add a webhook event](/guides/add-a-webhook-event).
 1. Add the type to `WEBHOOK_EVENT_TYPES` and `WEBHOOK_EVENT_LABELS` in `lib/webhooks/eventTypes.ts`.
 2. Add a strict `data` schema to `webhookDataSchemas` in `lib/webhooks/payloads.ts`, using no contact data and no tokens.
 3. Extend `WebhookEmission` and the payload builder in `lib/webhooks/emit.ts`.
-4. Call `emitWebhookEvent` after commit at each commit point. Current callers include `lib/rsvpCore.ts`, `lib/rsvpCapacity.ts`, `lib/teamUnits.ts`, `lib/checkInMutations.ts`, `lib/feedback.ts`, `lib/core/rsvpLifecycle.ts`, `lib/core/rsvpAdmin.ts`, `lib/core/rsvpCancel.ts`, `lib/core/crew.ts` and `app/actions/event.ts`.
+4. Call `emitWebhookEvent` after commit at each commit point. Current callers include `lib/rsvpCore.ts`, `lib/rsvpCapacity.ts`, `lib/teamUnits.ts`, `lib/checkInMutations.ts`, `lib/feedback.ts`, `lib/core/rsvpLifecycle.ts`, `lib/core/rsvpAdmin.ts`, `lib/core/rsvpCancel.ts`, `lib/core/crew.ts`, `lib/core/groupPasses.ts`, `lib/core/walkInEntry.ts` and `app/actions/event.ts`.
 5. Add privacy and shape assertions to `tests/unit/webhooks.test.ts` and an emission case to `tests/integration/webhooks.db.test.ts`. Update `docs/WEBHOOKS.md`.
 
 ## Testing
@@ -239,6 +250,7 @@ To add an event type, follow [Add a webhook event](/guides/add-a-webhook-event).
 | --- | --- |
 | `tests/unit/webhooks.test.ts` | Signature vector, verifier, SSRF parser and address blocking, payload privacy, backoff |
 | `tests/integration/webhooks.db.test.ts` | Enqueue after commit, claim and lease, retries, auto-disable |
+| `tests/integration/webhook-fairness.db.test.ts` | Turns between organisations, slow replies counting towards auto-disable |
 | `tests/e2e/webhooks.spec.ts` | Settings UI end to end |
 
 ```bash

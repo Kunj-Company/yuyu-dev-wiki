@@ -3,7 +3,7 @@
 A worked example that adds one small feature across every layer of Yuyu: schema, mutation core, Server Action, permissions, UI, tests and help article. It exists to show how the pieces fit together and in what order, using the same files and helpers the real features use.
 
 ::: warning The example feature is hypothetical
-**Guest notes** does not exist in Yuyu. It was chosen because it is small but touches every layer, and because it forces the privacy decisions a real feature needs. Files marked **(new)** are invented for this tutorial. Every other path, function and component named below exists at the verified commit. Where the tutorial shows a snippet of an existing file, it is a trimmed excerpt. New code is a sketch to adapt, not a patch to apply, and none of it has been run.
+**Guest notes** does not exist in Yuyu. It was chosen because it is small but touches every layer, and because it forces the privacy decisions a real feature needs. Files marked **(new)** are invented for this tutorial. Every other path, function and component named below exists in Yuyu's `main` (re-checked at `b770fe66`, 23 December 2026). Where the tutorial shows a snippet of an existing file, it is a trimmed excerpt. New code is a sketch to adapt, not a patch to apply, and none of it has been run.
 :::
 
 The per-layer details are in the guides, which this tutorial links instead of repeating: [Change the schema](/guides/change-the-schema), [Add a Server Action](/guides/add-a-server-action), [Add a page or route](/guides/add-a-page-or-route), [Add an email](/guides/add-an-email), [Add a webhook event](/guides/add-a-webhook-event) and [Extend the APIs](/guides/extend-the-apis).
@@ -63,7 +63,7 @@ model GuestNote {
 }
 ```
 
-Prisma needs the back-relations, so add `guestNotes GuestNote[]` to `Organisation`, `Event`, `RSVP` and `User`. Then create the migration without applying it, rename it so it sorts after the newest in `prisma/migrations/` (at the verified commit that is `20261029000000_event_crew`), and edit the SQL:
+Prisma needs the back-relations, so add `guestNotes GuestNote[]` to `Organisation`, `Event`, `RSVP` and `User`. Then create the migration without applying it, rename it so its 14-digit timestamp sorts after the newest in `prisma/migrations/` (at `b770fe66` that is `20270103000900_series_schedule_delay_occurrence`, which is dated in the future, so the current time is not enough), and edit the SQL. CI refuses a migration that sorts before an existing one (`scripts/check-migration-order.mjs`):
 
 ```bash
 npm run db:migrate -- --create-only --name guest_notes
@@ -356,7 +356,7 @@ Then wire it in, in two existing files:
    ) : null}
    ```
 
-Crew tickets are edited only in Guests, Crew (`GuestRow` hides **Edit registration** for them). Decide whether a note makes sense there, and hide the item with `!crew` if not.
+Crew tickets are edited only in Guests, Crew (`GuestRow` hides its **Edit registration or transfer ticket** and **View registration** item for them). Decide whether a note makes sense there, and hide the item with `!crew` if not.
 
 ## 7. Tests
 
@@ -452,6 +452,7 @@ Keep the written docs in step, as the pull request rules ask:
 From [Development workflow](/start/workflow), in the order CI runs them. A change that adds a table and a mutation needs the integration suite and the schema checks as well as the basics:
 
 ```bash
+node scripts/check-migration-order.mjs origin/main
 npm run lint
 npx next typegen && npx tsc --noEmit
 npm run test:unit
