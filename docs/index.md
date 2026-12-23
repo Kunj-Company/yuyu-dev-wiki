@@ -49,11 +49,13 @@ Yuyu is built for free events only. It has no ticket sales, no ads and no tracki
 
 - **Publish events** with their own page, schedule, speakers and venue.
 - **Take registrations** with custom forms, limited places, waiting lists and approvals.
-- **Check people in** with QR tickets, even when the internet is unreliable.
+- **Run multi-part events** such as conferences and festivals as an event group: one booking gives each person a pass for the days and workshops they choose.
+- **Check people in** with QR tickets and passes, day by day for multi-day events, with walk-ins at the door, even when the internet is unreliable.
 - **Run hackathons** with teams, project submissions and judging.
 - **Stay in touch** with email updates to your guests.
 - **Follow up** with feedback forms, certificates and reports.
 - **Manage your team** with roles for organisers, helpers and crew.
+- **Make it yours** with your own instance name, logo, home page, privacy policy and terms.
 
 ## Where to go next
 

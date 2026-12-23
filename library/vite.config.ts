@@ -38,6 +38,7 @@ export default defineConfig({
       { find: "next/link", replacement: here("src/shims/next-link.tsx") },
       { find: "next/navigation", replacement: here("src/shims/next-navigation.ts") },
       { find: "next-auth/react", replacement: here("src/shims/next-auth-react.ts") },
+      { find: "@/lib/signOut.client", replacement: here("src/shims/signOut-client.ts") },
       { find: "@/components/auth/useAuthSession", replacement: here("src/shims/useAuthSession.ts") },
       { find: "@/lib/appShell", replacement: here("src/shims/appShell.ts") },
       { find: "@/content/help/screenshots.json", replacement: here("src/shims/screenshots.json") },

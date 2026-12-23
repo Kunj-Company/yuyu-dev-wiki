@@ -2,6 +2,17 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-23
+
+### Re-verify the wiki against Yuyu `b770fe66` after the December security release
+
+- **Decision:** The wiki moves from Yuyu `b223291` (November) to `b770fe66` (server `main` on 2026-12-23), which adds event groups with passes, walk-ins and fast scan, separate check-in for each day, instance branding and editable legal pages, a configurable email sending rate, and the December 2026 security and reliability release (server PRs #110 to #119, #127, #128, #130 and #131). The update is split by section across parallel branches. This one covers the get-started pages, the guides, the changelog, the roadmap, the home page, `SOURCE_COMMIT` and the component library snapshot. The other sections are updated on their own branches against the same commit.
+- **Why:** The guides are where contributors learn the rules, and the release added rules every new change must follow: rate-limit buckets and client addresses from trusted proxy hops, the same-origin guard and body caps for route handlers (enforced by an inventory test), migration naming and order (enforced in CI), the outbox kind lists, mobile contract versions, and refusing control characters.
+- **How security changes are described:** by behaviour, with the files that implement them, never as steps to exploit the old behaviour, because production can lag behind `main` and both repositories are public.
+- **Roadmap:** follow-ups that are open issues on the Yuyu repository are now cards with an `issue` number, linked from the board (#120, caching judging aggregates for large hackathons). The card "One-time inbox verification for certificates" was removed because a certificate requested by typing an email address is now emailed as a signed link to the registration's own address, even though Yuyu's `docs/FUTURE_PHASES.md` still lists the item.
+- **Only merged behaviour:** the wiki is public and production can lag behind `main`, so pages, the changelog, roadmap cards and pull requests describe only behaviour that is merged, and say nothing about security work that is still open. Open security or reliability work from an audit gets no roadmap card until it is merged.
+- **Component library:** `library:sync` now also vendors `components/chrome/HostingCredit.tsx`, `components/chrome/InstanceBranding.tsx`, `lib/hostingCredit.ts`, `lib/instanceBranding.ts` and `lib/safeHttpUrl.ts`, which the site header and footers import since instance branding. `lib/signOut.client.ts` is replaced by a shim (`library/src/shims/signOut-client.ts`), because the real module clears offline check-in rosters, which the gallery doesn't have. With no saved branding the components render as before, which is what the gallery shows.
+
 ## 2026-11-17
 
 ### Deploy on Cloudflare as static assets from Git, and remove the GitHub Pages workflow
@@ -53,6 +64,7 @@ Decisions made while building and maintaining the Yuyu developer wiki, newest fi
 
 ## Open items
 
+- Ask the Yuyu maintainers to remove "one-time inbox verification for certificates" from `docs/FUTURE_PHASES.md`, or say what is still missing.
 - Check the live Cloudflare site after the next build, including that `_headers` is applied, including the nav dropdowns and table scrolling in a browser.
 - Decide whether to remove `/features/feature-list` ("What Yuyu can do"). The request for an upcoming-features board suggested the feature list may not have been wanted, so it was kept pending an answer.
 - The iOS repository is private. Offering an iOS build means making it public or publishing a release.

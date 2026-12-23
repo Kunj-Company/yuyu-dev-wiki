@@ -10,7 +10,8 @@ Add an endpoint to one of Yuyu's two HTTP APIs without weakening tenant isolatio
 | Authorisation | Explicit scopes (`lib/api/v1/scopes.ts`) | The user's own org role and event grants, re-checked by `lib/core/*` |
 | Wrapper | `handleMachineApiRequest` (`lib/api/v1/handler.ts`) | `authedMobileRoute` / `eventRoute` / `mobileRoute` (`lib/mobile/route.ts`, `lib/mobile/eventRoute.ts`) |
 | DTOs | `lib/api/v1/schemas.ts` | `lib/mobile/schemas.ts` |
-| Contract | `docs/API.md` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml`, `docs/mobile-api-fixtures/` |
+| Contract | `docs/API.md` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml` (version `1.5.0`, with its history in `info.description`), `docs/mobile-api-fixtures/` |
+| Rate limits | Per client `"apiRead"` in the handler, under the proxy's `"global"` | Proxy `"globalVerified"` per access-token digest under the per-address `"verifiedIp"` ceiling, then the per-user `"mobileApi"` in the route |
 | Contract tests | `tests/unit/api-contracts.test.ts`, `tests/unit/api-handler.test.ts`, `tests/integration/api-v1.db.test.ts` | `tests/unit/mobile-api-contract.test.ts`, `tests/unit/mobile-dto.test.ts`, `tests/integration/mobile-api.db.test.ts` |
 
 ## Before you start
@@ -65,6 +66,14 @@ export async function getApiEvent(organisationId: string, eventId: string) {
 
 Paginate with the versioned cursor helpers in `lib/api/v1/pagination.ts` (`encodeCursor`, `decodeCursor`).
 
+Add fields to an existing DTO only as optional fields, present only where they apply, so existing clients keep working. For example, the participant DTO gained `dayCheckIns` (`[{ date, checkedInAt }]`), which appears only with attendance included and only for events with per-day check-in:
+
+```ts
+// lib/api/v1/schemas.ts, participantDtoSchema
+/** Only with attendance included, and only for events with per-day check-in (docs/DAILY_CHECK_IN.md). */
+dayCheckIns: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), checkedInAt: z.string().datetime() }).strict()).optional(),
+```
+
 ### 4. Add the route
 
 `app/api/v1/events/[eventId]/route.ts` is the template:
@@ -110,6 +119,8 @@ export const GET = withApiMonitoring(
 
 All of them catch errors and answer `INTERNAL_ERROR` without details.
 
+Mobile routes are bearer-authenticated and never read the web session. The inventory test in `tests/unit/same-origin-guard.test.ts` fails if a file under `app/api/mobile/v1/` imports `@/lib/auth` or `next/headers`, or doesn't import from `lib/mobile/route`, `lib/mobile/events`, `lib/mobile/judging` or `lib/mobile/http`. That is why these routes need no same-origin guard.
+
 ### 2. Write the route over a shared core
 
 The feedback toggle (`app/api/mobile/v1/orgs/[orgSlug]/events/[eventId]/feedback/state/route.ts`) parses a strict body, calls the same core the dashboard uses, maps failures, and parses its response through a DTO:
@@ -132,11 +143,15 @@ export const POST = eventRoute("POST /api/mobile/v1/orgs/:orgSlug/events/:eventI
 });
 ```
 
-Helpers in `lib/mobile/http.ts`: `parseJsonBody` and `parseQuery` (size-capped, Zod-validated, `INVALID_REQUEST` with `fieldErrors`), `mobileOk` and `mobileError` (envelope plus `no-store`), and `mobileActionError`, which maps an `ActionResult` failure (including `code` values such as `TEAM_MEMBER`) to a mobile error.
+Helpers in `lib/mobile/http.ts`: `parseJsonBody` and `parseQuery` (Zod-validated, `INVALID_REQUEST` with `fieldErrors`), `readJsonBody` (a bounded read through `readBoundedText` in `lib/boundedBody.ts`, 256 KiB by default, which stops reading as soon as a body passes the cap, also without `Content-Length`), `mobileOk` and `mobileError` (envelope plus `no-store`), and `mobileActionError`, which maps an `ActionResult` failure (including `code` values such as `TEAM_MEMBER`, `PASS_REQUIRED` or `NOT_REGISTERED`) to a mobile error.
+
+Optional request headers follow the same rules as bodies. The broadcasts route reads `Idempotency-Key` (contract 1.5.0), validates it with the shared `broadcastIdempotencyKeySchema` from `lib/validators.ts`, answers `INVALID_REQUEST` for a malformed key, and passes it to the same core the dashboard composer uses. Without the header nothing changes.
 
 ::: warning
 `classifyActionError` picks the mobile code from `needsForce`, from a pass-through `code`, or **by matching the core's message text**. For example, `/^Too many/` becomes `RATE_LIMITED`, `/permission/` becomes `FORBIDDEN`, `/not found\.?$/` becomes `NOT_FOUND`, and anything unmatched becomes `CONFLICT`. When a new core error should map to a specific code, word it to match, or set `code` on the `ActionResult` (`ActionErrorCode` in `app/actions/org.ts` plus `PASS_THROUGH_CODES` in `lib/mobile/http.ts`).
 :::
+
+A brand-new mobile error code touches five places: `MobileErrorCode`, `MOBILE_ERROR_STATUS` and `DEFAULT_MESSAGES` in `lib/mobile/http.ts`, `mobileErrorCodeSchema` in `lib/mobile/schemas.ts`, and the `ErrorEnvelope` code enum in `docs/mobile-api.openapi.yaml`. The contract test "documents every mobile error code" fails when the enum and the schema differ. `PASS_REQUIRED` and `NOT_REGISTERED` (both 409) were added this way.
 
 The `requirement` argument of `eventRoute` takes a predicate over `EventPermissionsDto` (from `eventPermissionsFor` in `lib/mobile/permissions.ts`), for example `canSeeGuests`. Pass `null` when the core does the check itself, as above.
 
@@ -148,7 +163,7 @@ Add a strict schema to `lib/mobile/schemas.ts`. For example:
 export const feedbackStateDtoSchema = z.object({ open: z.boolean() }).strict();
 ```
 
-Never include ticket tokens except for their owner or `CHECK_IN` roster holders, and never include tokens, PINs, emails or answers that the matching web view would not show.
+Never include ticket tokens except for their owner or `CHECK_IN` roster holders, and never include tokens, PINs, emails or answers that the matching web view would not show. Prefer a hash where a client only needs to match a code: since contract 1.4.0 offline roster rows carry `ticketTokenHash` and `passScanCodeHash` (SHA-256, lowercase hex), and the raw `ticketToken` and `passScanCode` are deprecated there until the Android app matches hashes. Guest registrations through the mobile API answer `rsvpId: ""` and `ticketToken: null`, because the ticket goes only to the email.
 
 ### 4. Update the OpenAPI contract
 
@@ -182,7 +197,23 @@ For a substantial response, add a fixture file and its entry, and add the compon
 ["registration-state.json", "RegistrationStateResponse", dto.successEnvelope(dto.registrationStateDtoSchema)],
 ```
 
-### 5. Document and test
+When an optional field only appears in some cases, add a second fixture for that case against the same component, as `public-event-grouped.json` (with `event.eventGroup`) and `check-in-daily.json` (with `checkInDay` and `firstCheckedInAt`) do.
+
+### 5. Bump the contract version
+
+Each contract change so far has raised `info.version` in `docs/mobile-api.openapi.yaml` and added a paragraph to `info.description` that says what the version adds and why earlier clients keep working. All of them have been additive minor versions:
+
+| Version | Adds |
+| --- | --- |
+| 1.1.0 | Per-day check-in: optional `day` on check-in requests and per-day fields on responses |
+| 1.2.0 | Optional `notAtMainEntryToday` on check-in results and previews at event-group activities |
+| 1.3.0 | Optional `event.eventGroup` (`EventGroupLink`) on the public event |
+| 1.4.0 | `ticketTokenHash` and `passScanCodeHash` on offline roster rows; raw codes deprecated there |
+| 1.5.0 | Optional `Idempotency-Key` header on `POST …/broadcasts` |
+
+Follow the same pattern: keep new response fields optional and absent where they don't apply, accept new request fields and headers as optional, and when a field is replaced, deprecate it and keep sending it until the apps have moved (as 1.4.0 does for the raw roster codes). In `docs/MOBILE_API.md`, label the section with the version (for example "Roster token hashes (contract 1.4.0)"). The Android repository keeps its own copy of the contract in its `docs/`, which has to be brought up to date when the app adopts a new version.
+
+### 6. Document and test
 
 - Add the endpoint to `docs/MOBILE_API.md` under its section (Me, Public, Organiser, Judging), including its error codes.
 - Unit: add forbidden-field cases to `tests/unit/mobile-dto.test.ts` for any DTO that sits near sensitive data.
@@ -196,6 +227,8 @@ For a substantial response, add a fixture file and its entry, and add the compon
 - [ ] Mobile: correct wrapper; mutations go through `lib/core/*`; strict body and query schemas
 - [ ] Mobile: strict DTO in `lib/mobile/schemas.ts`; no tokens, PINs, emails or answers beyond what the web shows
 - [ ] Mobile: OpenAPI path with `default` error; fixture and `parity` entries where relevant
+- [ ] Mobile: `info.version` raised with a history paragraph; changes additive; new error codes in all five places
+- [ ] Mobile: route imports only `lib/mobile/*` plumbing, never `@/lib/auth` or `next/headers`
 - [ ] `docs/MOBILE_API.md` / `docs/API.md` and `docs/ROUTES.md` updated
 - [ ] Cross-tenant and forbidden-field tests added
 
@@ -203,7 +236,7 @@ For a substantial response, add a fixture file and its entry, and add the compon
 
 ```bash
 npx vitest run tests/unit/api-contracts.test.ts tests/unit/api-handler.test.ts
-npx vitest run tests/unit/mobile-api-contract.test.ts tests/unit/mobile-dto.test.ts
+npx vitest run tests/unit/mobile-api-contract.test.ts tests/unit/mobile-dto.test.ts tests/unit/same-origin-guard.test.ts
 npm run test:unit
 npx next typegen && npx tsc --noEmit
 TEST_DATABASE_URL="postgresql://yuyu:yuyu_dev@localhost:5432/yuyu_test" npm run test:integration

@@ -2,13 +2,99 @@
 
 This page summarises the Yuyu changelog for developers: what changed in each release, which migrations and settings came with it, and what to do when you upgrade. It is a digest, not a copy. The full, authoritative text is [`CHANGELOG.md` in the Yuyu repository](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md), which follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Yuyu releases are **named by date**, not by version number: `package.json` stays at `0.1.0` and releases are not yet tagged in git. This wiki was verified against Yuyu commit `b223291` (2026-11-03). Anything newer in the upstream changelog is not reflected here.
+Yuyu releases are **named by date**, not by version number: `package.json` stays at `0.1.0` and releases are not yet tagged in git. This wiki was verified against Yuyu commit `b770fe66` (2026-12-23). Anything newer in the upstream changelog is not reflected here.
 
 ::: tip Reading the entries
 Bullets link to the wiki page that explains the area. Migration names are exact; the full list with lock notes is in [Operations](/deploy/operations).
 :::
 
 ## Yuyu releases
+
+### Unreleased: after the 2026-10-27 release
+
+Everything on `main` since the 2026-10-27 production release, up to commit `b770fe66` (2026-12-23): event groups with passes, walk-ins and fast scan, separate check-in for each day, instance branding and editable legal pages, a configurable email sending rate, and the **December 2026 security and reliability release** (server PRs #110 to #119, #127, #128, #130 and #131). It brings **16 migrations**. Read the upgrade notes below, the upstream [`CHANGELOG.md`](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md) section *[Unreleased] — after the 2026-10-27 release*, and `docs/PRODUCTION_RELEASE.md` (*Migrations after the 2026-10-27 release*) before deploying.
+
+::: warning This release refuses to start on weak settings
+- **Secrets**: a production server and `npm run production:check` refuse any of the five application secrets when it is a published placeholder, predictable, or equal to another secret (`scripts/production-secret-rules.mjs`). If `MFA_ENCRYPTION_KEY` equals `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, change the Server Actions key, not the MFA key. Rotating `AUTH_SECRET` signs everyone out.
+- **Database TLS**: a remote `DATABASE_URL` needs `sslmode=require&sslaccept=strict` (plus `sslcert=` for a private CA). `verify-ca`, `verify-full` and repeated TLS or `host` parameters are refused. `DATABASE_TLS_ALLOW_UNVERIFIED=1` is a warned opt-out.
+- **Everyone is signed out once** at deploy: web sessions became server-side rows and the HTTPS cookie is now `__Host-yuyu.session-token.v2`.
+- **Run the migration step outside doors-open hours**: `npm run db:deploy` applies all 16 migrations together, and several hold ACCESS EXCLUSIVE locks until they commit on tables that registration and check-in use: `20261222000000_event_groups` (`Event`), `20261223000000_group_passes` (`RSVP`), `20261225000000_daily_check_in` (`Event`, `CheckInEvent`, `CheckInList`), `20261230000000_walk_in_entry` (`Event`, `RSVP`) and `20270103000500_outbox_organisation` (`RSVP`).
+:::
+
+#### Added
+
+- **Event groups** (`docs/EVENT_GROUPS.md`): owners and admins group one-off events as **Main entry** (a day or gate) or **Activity** (a workshop or talk) under shared settings and questions. A grouped event registers only through its group, enforced under the `Event` row lock; direct sign-ups get `PASS_REQUIRED`. Core in `lib/core/eventGroups.ts`, rules in `lib/eventGroupRules.ts`. See [Registration and RSVP](/features/registration-and-rsvp).
+- **Passes**: the public group page `/:orgSlug/g/:groupSlug` takes one booking (`PassBooking`) and gives each person a `Pass` with one QR code for every event they chose. A pass registration is an ordinary `RSVP` with `passId` and attendee key `pass:<passId>`. The scan code, view token and hashed manage token are three independent secrets (`lib/passTokens.ts`). Pages at `/pass/:viewToken`, `/pass/manage/:token` and `/pass/print/…`. Bookings can include other people and minors with guardian details, are never split across a capacity limit, and send one `group-booking` email.
+- **Pass scanning** through one resolver (`lib/core/passScan.ts`) at the desk, the PIN door station, the mobile API, check-in lists, the offline roster and badges. A scanned value is tried as a ticket first. New code `NOT_REGISTERED`. **Check in all** checks a whole booking in at the desk, the door station and offline. A **Not checked in at main entry today** note never blocks entry. See [Tickets and check-in](/features/tickets-and-check-in).
+- **Walk-in entry** for grouped events (`lib/core/walkInEntry.ts`): **Registration only**, **Walk-in only** or **Registration and walk-in**, with places held for walk-ins. Admission and check-in happen in one transaction under the `Event` row lock, so simultaneous scans never overfill. Over-capacity adds are audited.
+- **Fast scan mode** at the desk and the door station: a per-device switch that checks each scanned code in with no confirm tap.
+- **Remove personal details after an event group** (`lib/core/groupPersonalData.ts`): once a group has ended, owners and admins delete minor flags, guardian details, consent records and group answers, keeping attendance.
+- **Separate check-in for each day** of a multi-day event (`docs/DAILY_CHECK_IN.md`, `lib/checkInDays.ts`): `RsvpDayCheckIn` rows, per-day undo, a day picker at the desk, and per-day data in exports, the machine API, webhooks (`day` on `checkin.created` and `checkin.undone`, for per-day events only) and the mobile API.
+- **Instance branding and home page**, **privacy page settings**, **editable legal pages** (`/super-admin/settings/legal`, a small Markdown subset in `lib/legalMarkup.ts` that never renders raw HTML) and a **configurable hosting credit**. See [Super admin](/features/super-admin).
+- **Mobile API contracts 1.1.0 to 1.5.0**, all additive: per-day check-in (1.1.0), `notAtMainEntryToday` (1.2.0), `event.eventGroup` (1.3.0), hashed roster codes `ticketTokenHash` and `passScanCodeHash` with the raw values deprecated (1.4.0), and an optional `Idempotency-Key` on broadcasts (1.5.0). See [Mobile API](/api/mobile-api) and [Extend the APIs](/guides/extend-the-apis).
+
+#### Changed
+
+- **Rate limits for busy venue networks**: public sign-ups allow 100 a minute per client address (`rsvpIp`) and 10 per mailbox (`rsvpEmail`). Check-in desks are limited per signed-in operator (`checkinUser`) and PIN stations per unlocked device (`checkinStation`), not per venue address. `proxy.ts` gives verified sessions and stations their own buckets (`lib/rateLimitIdentity.ts`).
+- **Email sending rate** is configurable (**Super admin → Settings → SMTP**, else `EMAIL_SEND_RATE_PER_MINUTE`, else 20, at most 600) and shared by every replica through Redis. Each pass uses one pooled SMTP connection. Account email (password reset, verification, invitations) goes first, and everything else takes turns between organisations (`DeliveryTurn`). See [Email and broadcasts](/features/email-and-broadcasts) and [Add an email](/guides/add-an-email).
+- **The PIN door station** works at any time while it is on, keeps a device unlocked for 24 hours, and turns itself off 7 days after the event ends (`isStationExpired`).
+- **Organisation webhooks** run on their own timer beside the email outbox and take turns between organisations. A `2xx` slower than 5 seconds counts as "Slow reply" towards auto-disable. See [Webhooks](/api/webhooks).
+- **The event dashboard renders only the open tab** (`?tab=`, `lib/eventDashboard/tabs.ts`).
+- **Node.js 22.12 or later** to build (`engines`), `next` 16.5.3, and CI on Node 22.
+
+#### Security
+
+The December 2026 audit release. Each item describes the behaviour; the upstream changelog and `docs/SECURITY.md` have the detail.
+
+- **Sessions and sign-in**: web sessions are server-side rows ended on sign-out (`lib/webSession.ts`), idle after 14 days and capped at 30. Password sign-in is limited per address, per account and address, and per account, with a signed known-device cookie that skips only the account-wide ceiling (`lib/knownDevice.ts`). Wrong two-step codes pause code entry, doubling up to 15 minutes (`lib/mfaLockout.ts`). Recovery codes can be replaced, and second-factor keys are derived per purpose. Confirming an email asks for the account password. Google sign-in links only to the matching account, and mobile Google sign-in is off until `GOOGLE_MOBILE_CLIENT_IDS` is set. Mobile refresh-token reuse revokes the session, and mobile sessions end 180 days after sign-in. See [Auth and sessions](/architecture/auth-and-sessions).
+- **Request layer**: the client address comes from trusted proxy hops only (`lib/clientIp.ts`, `TRUSTED_PROXY_HOPS`), and IPv6 clients are limited per /64. The proxy runs for every page, answers `405` to unexpected methods and `400` to control characters in the path, and refuses Server Action posts from other origins (`ALLOWED_ACTION_ORIGINS`). Anonymous page renders are limited, and live ticket streams are capped. Public JSON route handlers cap their bodies (`lib/boundedBody.ts`), and cookie route handlers accept only same-origin JSON (`lib/sameOriginGuard.ts`). Reserved organisation slugs are enforced on the server (`lib/reservedSlugs.ts`).
+- **Registration privacy**: a guest's registration answer never contains the ticket, and new, registered and account addresses get the same answer (new outbox kind `registration-sign-in`). One registration per person per event. Declined registrations can't be self-cancelled, and new sign-ups queue behind an existing waitlist.
+- **Door station**: it no longer returns ticket links for guests found by search, masks emails, caps PIN guessing per event and per address, and answers an unknown, off or expired station exactly like a wrong PIN.
+- **Access follows membership**: removing or demoting a member revokes the invites and co-organiser grants they no longer hold (`lib/memberInviteCleanup.ts`). Organisation invite links are stored as digests. Members without a grant see no attendee names on the dashboard home (`lib/dashboardAttendeeScope.ts`). Report downloads are authorised before any data loads.
+- **Feedback and certificates**: the feedback form follows the event's audience rule. A certificate requested by typed email is sent as a signed link to the registration's own address (new outbox kind `feedback-certificate`).
+- **Media**: image URL fields accept only plain `/api/uploads/<key>` paths, heavy image work is bounded (`lib/imageWork.ts`), and unused uploads are deleted (`lib/uploadCleanup.ts`).
+- **Hackathons and series**: entries lock when judging opens, judge conflicts cover guest registrations, and series repeat rules are bounded.
+- **Operations**: production secrets are checked for strength, database TLS is verified, insecure test mode needs `--allow-insecure-test-mode`, every GitHub Action is pinned to a commit SHA, images carry provenance and an SBOM, Dependabot is configured, and CI requires new migrations to sort after existing ones. Helm chart 0.2.0 runs with a read-only root filesystem by default. Backups can be encrypted with age. `next` moved to 16.5.3 for the Next.js advisories of 2026-12-15.
+
+#### Fixed
+
+- **Capacity and waitlist around walk-ins** (`lib/eventPlaces.ts`): saving an event after an audited override no longer fails, held walk-in places can't swallow online capacity, and the waitlist moves only when a place is really free.
+- **Control characters in request targets**: the proxy answers `400` when the decoded path contains a control character or a query parameter contains a NUL byte, instead of a server error from PostgreSQL.
+
+New migrations, additive except `20270103000700_org_invite_token_hash`, which hashes the stored organisation invite tokens:
+
+| Migration | Purpose |
+| --- | --- |
+| `20261222000000_event_groups` | `EventGroup`, `EventGroupField`, `Event.eventGroupId` and `Event.groupRole` (brief ACCESS EXCLUSIVE on `Event`, with a scan for the new constraints) |
+| `20261222010000_hosting_credit` | Five `InstanceSetting` hosting-credit columns |
+| `20261223000000_group_passes` | `PassBooking`, `Pass`, `PassAnswer`, `RSVP.passId` (ACCESS EXCLUSIVE on `RSVP` for the whole migration) |
+| `20261224000000_outbox_rate` | `InstanceSetting.emailSendRatePerMinute` (1 to 600) |
+| `20261225000000_daily_check_in` | `Event.dailyCheckIn`, `RsvpDayCheckIn`, `CheckInEvent.day`, `CheckInList.eventDay` (ACCESS EXCLUSIVE on `Event`, `CheckInEvent` and `CheckInList` until commit) |
+| `20261228000000_instance_branding` | Three `InstanceSetting` branding columns |
+| `20261229000000_privacy_settings` | Privacy page settings and the personal-data removal markers |
+| `20261230000000_walk_in_entry` | `Event.entryMode`, walk-in places and station switches, `RSVP.isWalkIn` (ACCESS EXCLUSIVE on `Event` and `RSVP` until commit) |
+| `20270102000000_legal_pages` | Saved privacy policy and terms text |
+| `20270103000100_mfa_attempt_lockout` | `User.mfaFailedAttempts` and `User.mfaLastFailedAt` |
+| `20270103000200_mobile_refresh_token_history` | `MobileRefreshTokenHistory` |
+| `20270103000500_outbox_organisation` | `OutboxMessage.organisationId`, `DeliveryTurn`, `RSVP.guestSelfSignUp` (brief ACCESS EXCLUSIVE on `RSVP`) |
+| `20270103000600_broadcast_idempotency` | `EventBroadcast.idempotencyKey` |
+| `20270103000700_org_invite_token_hash` | `OrganisationInvite.tokenHash` (hashes stored tokens) and `EventCollaborator.updatedAt` |
+| `20270103000800_feedback_certificate_rules` | `EventFeedbackForm.certificateRequiresCheckIn` |
+| `20270103000900_series_schedule_delay_occurrence` | `EventScheduleItem.delayInstanceId` |
+
+Several of these are dated in the future, which is why CI now checks migration order. See [Change the schema](/guides/change-the-schema).
+
+#### Upgrade notes
+
+1. **Check before you deploy**: back up with `npm run db:backup`, record the running image, and run this release's `npm run production:check` against the production environment (secrets and database TLS, see the warning above).
+2. **Migrate** with `npm run db:deploy`, outside doors-open hours (see the warning above). Lock profiles and rollback notes are in `docs/PRODUCTION_RELEASE.md` (*Migrations after the 2026-10-27 release*) and the "Recent schema migrations" table in `docs/production-operations.md`. See [Operations](/deploy/operations).
+3. **Organisation invite links after a rolling deploy**: an old replica can still store a raw invite token while releases overlap. Once every replica runs the new release, re-run the idempotent `UPDATE` from `docs/PRODUCTION_RELEASE.md` (`npm run db:verify` warns while unhashed links remain). Before an image-only rollback, read the rollback notes there for invite links and for second-factor secrets.
+4. **Proxies**: with `TRUSTED_PROXY_IP_HEADER=x-forwarded-for`, set `TRUSTED_PROXY_HOPS` to the number of appending proxies (default 1), or every visitor can share one rate-limit bucket. List every other hostname that serves the app in `ALLOWED_ACTION_ORIGINS`, at build time and at runtime. See [Configuration](/reference/configuration) and [Reverse proxy](/deploy/reverse-proxy).
+5. **Helm chart 0.2.0**: read-only root filesystem by default, an enabled Ingress needs `tls` or `ingress.tlsTerminatedUpstream=true`, the migration Job gets only the secrets it needs, and `database.caSecret` mounts a database CA. See [Kubernetes](/deploy/kubernetes).
+6. **Builds**: Node.js 22.12 or later, `UV_THREADPOOL_SIZE=16` outside the image and chart, and `YUYU_BUILD_SHA` to show the commit on `/api/health/db` and in Monitoring. `/api/health` now returns only `ok` and `time`.
+7. **After deploying**: run `node scripts/clear-invalid-upload-urls.mjs` (then with `--apply`), give the storage credentials delete permission (retention now deletes unused uploads), and enrol the super-admin in an authenticator if the new warning appears.
+8. **Mobile apps**: guest registrations return `rsvpId: ""` and `ticketToken: null` (the ticket is emailed), invite-only feedback needs the bearer token, and the raw roster codes deprecated in 1.4.0 will be removed once the Android app matches hashes.
+9. **Tell organisers and users** that everyone signs in again once, that guests see "Check your email." instead of their ticket, and the other behaviour changes listed in the upstream upgrade notes.
 
 ### Unreleased: production release 2026-10-27
 
@@ -173,6 +259,11 @@ Notable changes to this wiki itself, newest first. `git log` in the wiki reposit
 
 | Date | Commit | Change |
 | --- | --- | --- |
+| 2026-12-23 | (this update) | Re-verified the get-started pages, guides, changelog and roadmap against Yuyu `b770fe66`: event groups, per-day check-in and the December 2026 security release |
+| 2026-11-17 | `184be2e`, `ab1dc7a`, `82c216e`, `2f45f4b` | Deployed on Cloudflare as static assets and removed the GitHub Pages workflow |
+| 2026-11-17 | `f707885` | Recorded the decisions made while building the wiki (`DECISIONS.md`) |
+| 2026-11-17 | `ac6d2ca` | Added the changelog, feature list, roadmap, contributors and alpha app downloads |
+| 2026-11-17 | `e926cf6` | Made wide tables scroll sideways |
 | 2026-11-17 | `e33895d` | Fixed inaccuracies found by checking every page against the Yuyu source |
 | 2026-11-17 | `196ff25` | Added the design system, deploy and build sections, the component library, search and the version card |
 | 2026-11-06 | `f71125a` | Wrote the README for running, editing and hosting the wiki |

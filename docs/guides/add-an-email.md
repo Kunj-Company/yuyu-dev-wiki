@@ -4,6 +4,8 @@
 
 Add a new kind of email to the outbox. A request path enqueues an `OutboxMessage` row in the same transaction as the change that caused it. The worker (`lib/outboxWorker.ts`), or the `POST /api/internal/outbox` recovery path, sends it later. Request paths never wait for SMTP.
 
+The worker drains due email once a minute at the configured sending rate: **Super admin → Settings → SMTP → Sending rate** (1 to 600 a minute), else `EMAIL_SEND_RATE_PER_MINUTE`, else 20 (`lib/email/sendRate.ts`). The rate is shared by every replica through one per-minute allowance in Redis, and each pass sends over one pooled SMTP connection. Organisation webhooks run on their own timer beside it. Your new kind gets all of this without extra code.
+
 The worked example is `submission-received`, the opt-in receipt sent when a hackathon project is submitted:
 
 | Piece | Where |
@@ -19,7 +21,7 @@ The worked example is `submission-received`, the opt-in receipt sent when a hack
 - Read [Background jobs](/architecture/background-jobs) and [Email and broadcasts](/features/email-and-broadcasts).
 - Decide three things now, because each one changes what you must add:
   1. **Does the payload carry a capability** (a raw token or a link that grants access)? If so, it must never be stored after delivery.
-  2. **Is it bulk**, meaning an organiser sends it to a whole audience at once? Bulk kinds wait behind transactional ones.
+  2. **Which tier is it in?** Account-access email (password reset, verification, collaborator invitations) goes before everything. Everything else takes turns between organisations, and within one organisation transactional email goes first, then guests' own sign-up confirmations and "sign in to register" notices, then **bulk** kinds that an organiser sends to a whole audience at once.
   3. **Is it new since the release running in production?** Then the older worker will not recognise it during the overlap.
 - Organiser-controlled hackathon emails are off by default per event, and attendance confirmation is sent only by an owner/admin. Never add an automatic send for either (`AGENTS.md`).
 
@@ -28,6 +30,8 @@ The worked example is `submission-received`, the opt-in receipt sent when a hack
 ### 1. Define the payload and enqueue helper in `lib/outbox.ts`
 
 Keep the payload small: an address and ids, read fresh at send time. Names and titles are looked up during delivery so the email reflects current data.
+
+Record the organisation the message is about in `OutboxMessage.organisationId`. Delivery takes turns between organisations with it (each organisation's oldest message, then each one's second, with the organisation served least recently first, remembered in `DeliveryTurn` by `lib/deliveryTurn.ts`), so one organisation's backlog only delays its own mail. Look it up from the payload's registration, team, booking, submission or event with the caller's client, so it sees rows created in the same transaction. Account email has no organisation.
 
 ```ts
 /**
@@ -38,11 +42,12 @@ Keep the payload small: an address and ids, read fresh at send time. Names and t
 export type SubmissionReceivedPayload = { to: string; submissionId: string; recipientName?: string };
 
 export async function enqueueSubmissionReceived(client: OutboxClient, payload: SubmissionReceivedPayload) {
-  return client.outboxMessage.create({ data: { kind: "submission-received", payload: payload as Prisma.InputJsonValue } });
+  const submission = await client.submission.findUnique({ where: { id: payload.submissionId }, select: { event: { select: { organisationId: true } } } });
+  return client.outboxMessage.create({ data: { kind: "submission-received", payload: payload as Prisma.InputJsonValue, organisationId: submission?.event.organisationId ?? null } });
 }
 ```
 
-`OutboxClient` is `Prisma.TransactionClient | typeof prisma`, so callers pass their `tx`. For a fan-out, use `createMany`, as `enqueueResultsPublished` does, and return `{ count: 0 }` early for an empty list.
+`OutboxClient` is `Prisma.TransactionClient | typeof prisma`, so callers pass their `tx`. For a fan-out, use `createMany`, as `enqueueResultsPublished` does (it looks up each event's organisation once), and return `{ count: 0 }` early for an empty list.
 
 ### 2. Write a strict payload guard
 
@@ -65,7 +70,7 @@ Token fields get a shape check: `isSubmissionTokenShape` (`lib/submissionToken.t
 
 ### 3. Add the renderer and sender in `lib/email/index.ts`
 
-Follow the existing senders. Escape every organiser- or user-supplied value with the module's `escapeHtml`, strip control characters from the subject with `headerText`, build absolute links from `getBaseUrl()` (which uses `NEXT_PUBLIC_BASE_URL`), and send a plain-text part too. Excerpt from `sendSubmissionReceivedEmail`:
+Follow the existing senders. Escape every organiser- or user-supplied value with the module's `escapeHtml`, strip control characters from the subject with `headerText`, build absolute links from `getBaseUrl()`, and send a plain-text part too. `getBaseUrl()` reads `NEXT_PUBLIC_BASE_URL` and falls back to `http://localhost:3000`, so a deployment needs an absolute `NEXT_PUBLIC_BASE_URL` for working links. Excerpt from `sendSubmissionReceivedEmail`:
 
 ```ts
 const { transporter, from } = await getEmailTransport();
@@ -81,6 +86,8 @@ await transporter.sendMail({ messageId: params.messageId, from, to: params.to, s
 ```
 
 Pass `messageId` through. The worker supplies a stable id so a retried message is the same message to the recipient's server. Never log the recipient address or a capability URL.
+
+Greet people with the module's `greeting(name)`, never by printing the name yourself. Attendee names are free text, and a guest registration can be made for someone else's address, so `greeting` prints a name only when `emailSafePersonName` (`lib/email/personName.ts`) says it reads like one: at most 80 characters, with no scheme, `www.`, email address, path, domain-like text or phone-length run of digits. Otherwise it falls back to "Hello,". Sign off with `emailSenderName()` and build the HTML with the module's shells (such as `teamEmailShell`), which use `emailBrandHeader()` and `emailFooterHtml()` from `lib/email/brand.ts`, so the instance's own name and logo from **Super admin → Settings → Branding and home page** appear. The worker loads the branding before rendering each batch.
 
 ### 4. Add the delivery branch
 
@@ -101,6 +108,12 @@ In `deliverOutboxBatchWithCount`, add an `else if (message.kind === "...")` bran
 
 Every write to the claimed row is conditioned on `status: PROCESSING` and `lockedAt: claimTime`, so two workers never both finish the same message.
 
+If the email is about a registration, also check at send time that the recipient is still one of its addresses. Mail can drain slowly, and an organiser may correct a mistyped address before a queued ticket goes out; the old address must then receive nothing. Ticket confirmations, approvals, team additions and broadcasts do this with `stillAddressedTo(rsvp, payload.to)`, which compares the account email, guest email, crew email and pass booking contact.
+
+A kind with its own module can keep the branch short. `feedback-certificate` delegates to `deliverFeedbackCertificateMail` in `lib/feedbackCertificateMail.ts`, which answers `"invalid"` (the branch throws `PermanentOutboxError`), `"drop"` (the branch deletes the claimed row) or sends. Its payload holds ids only, and the signed link is made at send time, so no capability sits in the queue.
+
+You don't handle SMTP failures in the branch. The loop around it does: a failure that certainly happened before the message (the login, a connection that never opened, or a refusal during the greeting or hello; `isSmtpErrorBeforeMessage` in `lib/email/sendRate.ts`) puts the message back without using an attempt and pauses the pass with one "Email delivery paused" alert. Any other failure, including a connection lost while the message was being sent, uses an attempt with the normal backoff, up to 8.
+
 ### 5. Register the kind in the lists that apply
 
 All of these live in `lib/outbox.ts`:
@@ -108,16 +121,23 @@ All of these live in `lib/outbox.ts`:
 | List | Add the kind when | Effect |
 | --- | --- | --- |
 | `containsCapability` | The payload carries a raw token or capability link | Row is deleted after delivery or terminal failure instead of being kept as `SENT`/`FAILED` |
-| `BULK_OUTBOX_KINDS` | An organiser sends it to a whole audience | Claimed only after every due transactional message |
+| `ACCOUNT_OUTBOX_KINDS` | It lets someone into their account or a dashboard | Claimed before every other kind, oldest first, outside the organisation turns |
+| `BULK_OUTBOX_KINDS` | An organiser sends it to a whole audience | Claimed last within its organisation's turn, after transactional mail and guests' own sign-up confirmations |
 | `OUTBOX_KINDS_ADDED_AFTER_1_0` (or its successor) | The kind is new since the release currently in production | The new release requeues rows the old worker failed as unknown, once |
 
 ```ts
 export const BULK_OUTBOX_KINDS: readonly string[] = ["event-broadcast", "attendance-check", "results-published", "event-invite"];
 
-export const OUTBOX_KINDS_ADDED_AFTER_1_0: readonly string[] = ["team-created", "team-member-added", "submission-received", "submission-link", "results-published", "attendance-check"];
+export const ACCOUNT_OUTBOX_KINDS: readonly string[] = ["password-reset", "email-verification", "collaborator-invite"];
+
+export const OUTBOX_KINDS_ADDED_AFTER_1_0: readonly string[] = ["team-created", "team-member-added", "submission-received", "submission-link", "results-published", "attendance-check", "group-booking", "mfa-lockout-notice", "registration-sign-in", FEEDBACK_CERTIFICATE_OUTBOX_KIND];
 ```
 
-Why the last list matters: during a rolling update or an image rollback, the previous release's worker can claim the new kind, doesn't recognise it, and marks it `FAILED` with `PermanentOutboxError`. `requeueKindsRejectedByOlderRelease` returns such rows to `PENDING` once (only rows with `attempts: 1` from the last 7 days). Also add the kind to the "do not run old and new side by side" list in `docs/production-operations.md`.
+The middle tier is set in `dueMessages` itself: a `rsvp-confirmation` with `guestInitiated: true` and every `registration-sign-in` wait behind the organisation's other transactional mail, because nobody proved they own the address. A new kind sent because someone typed an address on a public form belongs there too.
+
+`containsCapability` lists `rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check` and `group-booking`, plus `rsvp-status` when its payload carries a ticket token. `mfa-lockout-notice` and `registration-sign-in` carry no link that grants access, and `feedback-certificate` builds its signed link at send time.
+
+Why the last list matters: during a rolling update or an image rollback, the previous release's worker can claim the new kind, doesn't recognise it, and marks it `FAILED` with `PermanentOutboxError`. `requeueKindsRejectedByOlderRelease` returns such rows to `PENDING` once (only rows with `attempts: 1` and that error, from the last 7 days, with `lastError` "Requeued: an older release could not send this kind"). A second failure leaves `attempts` at 2, so an undeliverable message is never retried in a loop. Also add the kind to the "do not run old and new side by side" list in `docs/production-operations.md`, and to the release's upgrade notes in `CHANGELOG.md` (the December release names `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate` there).
 
 ### 6. Enqueue inside the transaction
 
@@ -152,16 +172,17 @@ it("drops a confirmation for a withdrawn or deleted submission", async () => {
   await expect(deliverOutboxBatch()).resolves.toEqual({ sent: 0, failed: 0 });
 ```
 
-If you extended `OUTBOX_KINDS_ADDED_AFTER_1_0`, update the expectation in `tests/unit/outbox.test.ts` ("returns new-kind emails an older release failed as unknown to the queue, once"). `tests/unit/email-construction.test.ts` is where escaping tests for rendered emails live.
+If you extended `OUTBOX_KINDS_ADDED_AFTER_1_0`, update the expectation in `tests/unit/outbox.test.ts` ("returns new-kind emails an older release failed as unknown to the queue, once"). `tests/unit/email-construction.test.ts` is where escaping tests for rendered emails live, `tests/unit/email-attendee-names.test.ts` covers names in email, and `tests/unit/outbox-worker.test.ts` and `tests/unit/email-send-rate.test.ts` cover the drain, the send rate and SMTP failures.
 
 ## Checklist
 
 - [ ] Payload holds ids and an address; display data is read at send time
+- [ ] `organisationId` recorded on the row (none for account email)
 - [ ] `asXPayload` guard with bounded strings and token-shape checks
-- [ ] Sender escapes values, cleans the subject, uses absolute links, sends text and HTML, passes `messageId`
-- [ ] Delivery branch drops messages whose target state has changed
+- [ ] Sender escapes values, cleans the subject, uses absolute links, greets with `greeting()`, sends text and HTML, passes `messageId`
+- [ ] Delivery branch drops messages whose target state has changed, or whose recipient is no longer the registration's address
 - [ ] Capability payloads added to `containsCapability`
-- [ ] Audience-wide sends added to `BULK_OUTBOX_KINDS`
+- [ ] Account-access kinds added to `ACCOUNT_OUTBOX_KINDS`; audience-wide sends added to `BULK_OUTBOX_KINDS`
 - [ ] New kinds added to `OUTBOX_KINDS_ADDED_AFTER_1_0` (or its successor) and to the upgrade notes in `docs/production-operations.md`
 - [ ] Enqueued inside the transaction; opt-in gates enforced on the server
 - [ ] Unit tests for the guard, enqueue, delivery and drop paths
@@ -170,7 +191,7 @@ If you extended `OUTBOX_KINDS_ADDED_AFTER_1_0`, update the expectation in `tests
 ## Verify
 
 ```bash
-npx vitest run tests/unit/outbox.test.ts tests/unit/judging-outbox.test.ts tests/unit/email-construction.test.ts
+npx vitest run tests/unit/outbox.test.ts tests/unit/judging-outbox.test.ts tests/unit/email-construction.test.ts tests/unit/email-attendee-names.test.ts tests/unit/outbox-worker.test.ts
 npm run test:unit
 npx next typegen && npx tsc --noEmit
 TEST_DATABASE_URL="postgresql://yuyu:yuyu_dev@localhost:5432/yuyu_test" npm run test:integration

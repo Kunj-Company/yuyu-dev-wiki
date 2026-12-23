@@ -40,7 +40,7 @@ docs/
 
 - To add a page, create `docs/<section>/<slug>.md`. Then add it to the matching list at the top of `docs/.vitepress/config.mts`.
 - Link between pages with absolute paths and no extension, for example `[Mutation cores](/architecture/mutation-cores)`. `npm run build` fails on a dead link (except `/library`, which `ignoreDeadLinks` excludes).
-- Every claim must match the Yuyu source. The wiki was verified against commit `b223291`. When you re-verify against a newer commit, update `SOURCE_COMMIT` in `docs/.vitepress/config.mts` (it feeds the home page version card), update the commit in the "About these docs" note in `docs/start/codebase-tour.md`, and re-run `npm run library:sync`.
+- Every claim must match the Yuyu source. The wiki was verified against commit `b770fe66` (December 2026; first against `b223291`). When you re-verify against a newer commit, update `SOURCE_COMMIT` in `docs/.vitepress/config.mts` (it feeds the home page version card), update the commit in the "About these docs" note in `docs/start/codebase-tour.md`, and re-run `npm run library:sync`.
 - Contributors: run `npm run contributors` to refresh `contributors.json` from GitHub. It needs `GITHUB_TOKEN` or a `gh auth login` session, because some repositories are private.
 - Roadmap: move a card between columns, or remove it once the feature ships, by editing `docs/.vitepress/theme/roadmap.json`.
 - Mermaid is strict about syntax, and a parse error shows an error box instead of the diagram. In sequence diagrams, avoid `;` and `#` in message text. In flowcharts, quote labels that contain brackets or punctuation (`A["label (x)"]`).
@@ -58,7 +58,7 @@ npm run library:sync       # re-vendor components from ../yuyu (YUYU_SRC=/path t
 ```
 
 - `library/src/vendor/` is a **snapshot** of Yuyu's components, tokens and styles, so CI builds without the Yuyu repo. `SOURCE_COMMIT` there records the commit. Re-run `library:sync` when Yuyu's UI changes.
-- `library/src/shims/` stands in for Next.js and auth (`next/link`, `next/navigation`, `useAuthSession`).
+- `library/src/shims/` stands in for Next.js and auth (`next/link`, `next/navigation`, `next-auth/react`, `useAuthSession`, and `lib/signOut.client`, which clears offline rosters in Yuyu).
 - **Foundations** (colour, type, spacing, logos, icons, illustrations, fonts, asset-kit zip, the Figma component map, and the AI-agent kit) are pages in `library/src/foundations/pages/`. Their data comes from the Figma file "Yuyu — Light screens" (`library/src/foundations/figma.json`) merged with Yuyu's own tokens by `npm run agent-kit` (which runs `scripts/build-tokens.mjs`, then `scripts/gen-agent-kit.mjs`). The brand files and fonts are vendored into `library/public/assets/` by `library:sync`.
 - **Agent kit:** `npm run build` also generates `docs/public/design-system/` (`tokens.json`, `tokens.css`, the copy-paste agent prompts) and `docs/public/llms.txt`. These are git-ignored and regenerated on every build and on `npm run dev`.
 - To document a component, add an entry to a file in `library/src/catalog/` (props, notes) and examples in `library/src/examples/<slug>/NN-name.tsx`. Each example exports `meta` first and a default component. Its source is what readers see and copy.

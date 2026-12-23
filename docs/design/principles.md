@@ -33,7 +33,7 @@ The most common design mistake is applying the wrong identity to a surface. The 
 | An event inside the dashboard | Yuyu chrome, with the event's accent on its own date block and progress bar only | |
 | Organiser logos, covers, certificates, accents | Never restyled with Yuyu's brand | The dot sign belongs to Yuyu's own surfaces only |
 
-Organisation and event headers on public pages show the **organiser's** logo and name, not Yuyu's. "Hosted on Idlistack" appears in the footer only, never the top navigation.
+Organisation and event headers on public pages show the **organiser's** logo and name, not Yuyu's. The "Hosted on" credit (an instance setting, IdliStack by default) appears in the footer only, never the top navigation. An instance name or logo set by a super-admin replaces the Yuyu lockup in the site and app headers, and a small "Powered by Yuyu" credit stays in the footer.
 
 ## Voice and copy rules
 
