@@ -16,7 +16,7 @@ The [Component library](/library/index.html) has pages for [Logos](/library/inde
 | `app/icon.svg`, `app/apple-icon.png`, `app/favicon.ico` in Yuyu | Next.js file-convention icons |
 | `library/public/assets/brand`, `fonts`, `illustrations` here | Copies for the gallery and this wiki, made by `npm run library:sync` |
 
-`scripts/sync-library.mjs` copies `public/brand` (leaving out the `idlistack-*` logo PNGs and the `fonts` folder), `public/brand/fonts`, and the SVG files in `public/landing` (renamed `illustrations`). The two Idlistack logo PNGs are in Yuyu's `public/brand` but are not part of the dot sign and are not in the gallery.
+`scripts/sync-library.mjs` copies `public/brand` (leaving out the `idlistack-*` logo PNGs and the `fonts` folder), `public/brand/fonts`, and the SVG files in `public/landing` (renamed `illustrations`). The two IdliStack logo PNGs are in Yuyu's `public/brand` for the default hosting credit on the About page (`lib/hostingCredit.ts`), but they are not part of the dot sign and are not in the gallery.
 
 ## Marks
 

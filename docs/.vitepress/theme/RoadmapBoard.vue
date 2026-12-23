@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // A read-only kanban board of upcoming work. The cards live in roadmap.json, so editing the board
-// means editing that file. Cards are grouped into one column per priority.
+// means editing that file. Cards are grouped into one column per priority. A card with an `issue`
+// number links to that open issue in the Yuyu repository.
 import { computed, ref } from "vue";
 import data from "./roadmap.json";
 
@@ -35,7 +36,7 @@ const inColumn = (key: Priority) => visible.value.filter((i) => i.priority === k
           <li v-for="i in inColumn(c.key)" :key="i.title" class="yy-card">
             <strong>{{ i.title }}</strong>
             <span>{{ i.detail }}</span>
-            <em>{{ i.area }}</em>
+            <em>{{ i.area }}<template v-if="i.issue"> · <a :href="`${data.issues}/${i.issue}`" target="_blank" rel="noopener">Issue #{{ i.issue }}</a></template></em>
           </li>
           <li v-if="!inColumn(c.key).length" class="yy-empty">Nothing here for this area.</li>
         </ul>

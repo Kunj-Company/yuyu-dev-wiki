@@ -6,9 +6,9 @@
 
 | Need | Notes |
 | --- | --- |
-| Node.js 20 or newer | CI uses Node 20, while the production Docker image builds on `node:22-alpine`. Node 22.18 or newer is needed only for `npm run brand:generate` and the perf seed, which run TypeScript files directly |
+| Node.js 22.12 or newer | `package.json` declares `"engines": { "node": ">=22.12" }`. CI runs Node 22, and the Docker image builds on `node:22-alpine` pinned by digest. Node 22.18 or newer is needed only for `npm run brand:generate` and the perf seed, which run TypeScript files directly |
 | npm | The repo ships `package-lock.json`. CI uses `npm ci` |
-| Docker with Compose | `docker-compose.yml` provides PostgreSQL only |
+| Docker with Compose | `docker-compose.yml` provides PostgreSQL only, published on `127.0.0.1:5432` |
 | `openssl` | For generating local secrets |
 | An authenticator app | Only for super-admin access (TOTP) |
 
@@ -21,7 +21,7 @@ Redis, SMTP and S3 are optional for local development:
 | S3 | Uploaded assets stay in PostgreSQL as database blobs (`Asset.fileData`) |
 
 ::: tip
-`local.sh` in the repo root is a macOS helper that starts a Homebrew PostgreSQL and runs `npx prisma db push`. The documented path below uses Docker and migrations. Prefer it, because `db:push` skips the migration history that production uses.
+`local.sh` in the repo root is a macOS helper (`start | stop | restart | status`) that starts a Homebrew PostgreSQL, installs dependencies with `npm ci` when `node_modules` is missing, applies the committed migrations with `npx prisma migrate deploy` and starts the dev server. `stop` asks the dev server to exit and stops only the process listening on port 3000. The documented path below uses Docker and `npm run db:migrate`.
 :::
 
 ## Steps
@@ -41,7 +41,7 @@ docker compose up -d
 docker compose ps      # wait until postgres is "healthy"
 ```
 
-The Compose service runs `postgres:16-alpine` on port `5432` with user `yuyu`, password `yuyu_dev` and database `yuyu_dev`, stored in the `yuyu_pgdata` volume. These values already match `DATABASE_URL` in `.env.example`.
+The Compose service runs `postgres:16-alpine` with user `yuyu`, password `yuyu_dev` and database `yuyu_dev`, stored in the `yuyu_pgdata` volume. These values already match `DATABASE_URL` in `.env.example`. The port is published on `127.0.0.1:5432` only: the password is public, so the database must not be reachable from the network your machine is on.
 
 ### 3. Create `.env`
 
@@ -56,8 +56,8 @@ Set these for local development:
 | Variable | Local value | Why |
 | --- | --- | --- |
 | `DATABASE_URL` | Keep the `.env.example` value | Points at the Compose database |
-| `AUTH_SECRET` | `openssl rand -base64 32` | Auth.js signing. The super-admin MFA proof also requires it to be at least 32 characters |
-| `MFA_ENCRYPTION_KEY` | `openssl rand -base64 32` | Must decode to exactly 32 bytes. Needed to enrol TOTP, which super-admin access requires |
+| `AUTH_SECRET` | `openssl rand -base64 32` | Auth.js signing. `.env.example` leaves it blank on purpose (a value printed in a public template is not a secret), and sign-in doesn't work until you set it. The super-admin MFA proof also requires it to be at least 32 characters |
+| `MFA_ENCRYPTION_KEY` | `openssl rand -base64 32` | Must decode to exactly 32 bytes. Needed to enrol TOTP, which super-admin access requires. Authenticator seeds are encrypted under a per-purpose subkey derived from it |
 | `SUPER_ADMIN_EMAIL` | The email you'll sign up with | Only this verified email can open `/super-admin` |
 
 Optional, but useful:
@@ -69,7 +69,8 @@ Optional, but useful:
 | `CRON_SECRET`, `HEALTHCHECK_SECRET` | `openssl rand -base64 32`. Only needed if you want to call `POST /api/internal/outbox` or `GET /api/health/db` locally |
 | `REDIS_URL` | Point at a Redis you run yourself (the commented example is `redis://localhost:6379`). Compose doesn't start one |
 | `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Point at a local mail catcher to read real emails. In development, SMTP without credentials is accepted |
-| `NEXT_DEV_ALLOWED_ORIGINS` | Comma-separated LAN hosts allowed to load dev assets. `127.0.0.1` and `*.trycloudflare.com` are always allowed (`next.config.ts`) |
+| `EMAIL_SEND_RATE_PER_MINUTE` | Outbox emails per minute (1 to 600) when the super-admin **Sending rate** is blank. The default is 20 |
+| `NEXT_DEV_ALLOWED_ORIGINS` | Comma-separated LAN hosts allowed to load dev assets. `127.0.0.1` and every `*.trycloudflare.com` host (any Cloudflare quick tunnel, not only yours) are always allowed (`next.config.ts`), so don't run `npm run dev` against data that matters |
 | `S3_*` | Only when you work on storage. See [Storage and media](/features/storage-and-media) |
 
 Generate every secret independently:
@@ -77,6 +78,21 @@ Generate every secret independently:
 ```bash
 openssl rand -base64 32
 ```
+
+A production server refuses to start when two of its secrets are equal, or when one is a placeholder or a value published in the repository (`scripts/production-secret-rules.mjs`), so get used to independent values locally too.
+
+### Settings that are not for local development
+
+Development doesn't enforce transport security, but production does (`lib/env.ts`, `npm run production:check`). Don't copy these into a local `.env` without a reason:
+
+| Variable | What it is for |
+| --- | --- |
+| `DATABASE_URL` with `sslmode=require&sslaccept=strict` | Production requires a verified TLS connection to a remote database, in Prisma's spelling (add `sslcert=` for a private CA). `verify-ca` and `verify-full` are refused. Loopback hosts and Unix sockets are exempt |
+| `DATABASE_TLS_ALLOW_UNVERIFIED` | `1` accepts plain `sslmode=require` for a provider whose certificate can't be verified, with a warning on every start |
+| `TRUSTED_PROXY_IP_HEADER`, `TRUSTED_PROXY_HOPS` | Which header carries the client address, and with `x-forwarded-for` how many trusted proxies append to it (1 to 10, default 1). Locally there is no proxy, so requests share one rate-limit identity |
+| `ALLOW_INSECURE_PRODUCTION_TESTS` | Automated tests only. With `CI=true` it turns off every transport check of a production build. `production:check` refuses it unless run with `--allow-insecure-test-mode` |
+| `ALLOW_PLAINTEXT_LOCAL_SERVICES` | Single-host staging only (`compose.staging.yml`): plaintext to PostgreSQL, Redis, S3 and SMTP when their host is loopback or a single-label Compose service name |
+| `GOOGLE_MOBILE_CLIENT_IDS` | The mobile apps' Google client ids. Mobile Google sign-in is off until it is set |
 
 The full list is on [Configuration](/reference/configuration).
 
@@ -106,7 +122,7 @@ Open `http://localhost:3000`. `instrumentation.ts` also starts the in-process ou
      -c "UPDATE \"User\" SET \"emailVerified\" = now() WHERE email = 'you@example.com';"
    ```
 
-   Or open `npm run db:studio`, find your row in `User` and set `emailVerified`. If you configured a mail catcher in step 3, click the link in the email instead.
+   Or open `npm run db:studio`, find your row in `User` and set `emailVerified`. If you configured a mail catcher in step 3, click the link in the email instead: the verification page asks for the password you chose at sign-up before it uses the link.
 3. Sign in at `/login`.
 
 ### 7. Create data
@@ -125,7 +141,7 @@ The repo has no general-purpose seed script, so create data through the UI:
 
 1. Make sure `SUPER_ADMIN_EMAIL` in `.env` matches your account's email and `MFA_ENCRYPTION_KEY` is set. Restart `npm run dev` after editing `.env`.
 2. Go to `/account/security`, choose **Set up authenticator** and enrol TOTP with your authenticator app.
-3. Open `/super-admin`. You'll be redirected to `/super-admin-mfa` for a fresh TOTP code. The proof cookie lasts 10 minutes (`SUPER_ADMIN_MFA_MAX_AGE_SECONDS`).
+3. Open `/super-admin`. You'll be redirected to `/super-admin-mfa` for a fresh TOTP code. The proof cookie lasts 10 minutes (`SUPER_ADMIN_MFA_MAX_AGE_SECONDS`), is bound to your sign-in, and is cleared when you sign out. After 5 wrong codes in a row, code entry pauses (1 minute, doubling up to 15; `lib/mfaLockout.ts`).
 4. Optionally configure SMTP or Google SSO at `/super-admin/settings`. Saved settings override the `SMTP_*` and `AUTH_GOOGLE_*` environment fallbacks and apply on the next send or sign-in.
 
 If `/super-admin` returns a 404, the signed-in email isn't verified or doesn't match `SUPER_ADMIN_EMAIL`. That's deliberate: `requireSuperAdmin()` answers with `notFound()` so the panel's existence isn't revealed.

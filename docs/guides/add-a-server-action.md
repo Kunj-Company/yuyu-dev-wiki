@@ -17,7 +17,7 @@ This guide follows three real examples:
 - Read [Mutation cores](/architecture/mutation-cores) and [Permissions](/architecture/permissions).
 - Decide whether the mobile API will ever call this mutation. If it might, put the logic in `lib/core/` from the start: `AGENTS.md` says "change behaviour here, not in one surface".
 - Pick the permission: organisation role (`OWNER`/`ADMIN`/`MEMBER` via `lib/permissions.ts`) or an event grant (`canAccessEvent`, `canManageRegistrationsFor` in `lib/eventAccess.ts`).
-- Pick a rate-limit bucket from `Bucket` in `lib/rateLimit.ts`. General dashboard edits use `"action"` (180/min); specialised buckets exist, for example `"feedback"`, `"invite"`, `"broadcast"` and `"webhookManage"`.
+- Pick a rate-limit bucket from `Bucket` in `lib/rateLimit.ts`. General dashboard edits use `"action"` (180/min); specialised buckets exist, for example `"feedback"`, `"invite"`, `"broadcast"`, `"webhookManage"`, `"report"` and `"checkinUser"`. If none fits, add one to both the `Bucket` union and the `limits` record.
 
 ## Steps
 
@@ -51,6 +51,12 @@ export const feedbackSettingsSchema = z.object({
 
 Always identify the tenant by **slug or id from the input, then resolve it server-side**. Never accept an `organisationId` from the client as proof of access.
 
+Reuse the shared field rules instead of writing new ones:
+
+- **Names** of people (registration, teammates, group bookings, manual adds, profile names) go through `isValidAttendeeName` in `lib/validators.ts`: at most 200 characters, at least one letter, no control characters or `<>`, and no web address (`://` or `www.`, checked after NFKC folding). The failure message is "Enter a valid name". `lib/core/accountProfile.ts` uses the same rule for profile names on the web and `PATCH /api/mobile/v1/me`.
+- **Image URLs** use `isUploadedImageUrl` (`lib/uploadUrl.ts`). It accepts only a plain `/api/uploads/<key>` path, or that path on the current `NEXT_PUBLIC_BASE_URL`, with no dot segments, percent-encoding, backslashes, query or fragment.
+- **Event slugs** use the event slug schema, which refuses the reserved `g` and `i` (`RESERVED_EVENT_SLUGS` in `lib/slug.ts`).
+
 ### 2. Write the core function in `lib/core/`
 
 A core function starts with `import "server-only"`, takes the caller's user id (or a resolved context) plus `input: unknown`, and returns an `ActionResult`-shaped value. The order inside is fixed: **parse, resolve access, rate-limit, mutate, audit, revalidate**.
@@ -74,8 +80,10 @@ Note `findFirst({ where: { id: eventId, organisationId: org.id } })`: every look
 Multi-row changes go in a `prisma.$transaction`. Write the audit row **inside** the transaction by passing `client: tx` to `recordAuditEvent` (`lib/audit.ts`), as `lib/core/feedbackSettings.ts` does:
 
 ```ts
-await recordAuditEvent({ action: "FEEDBACK_FORM_UPDATED", actorUserId: context.userId, organisationId: context.organisation.id, targetType: "EventFeedbackForm", targetId: saved.id, metadata: { eventId: context.event.id, isOpen: saved.isOpen, certificateEnabled: saved.certificateEnabled }, client: tx });
+await recordAuditEvent({ action: "FEEDBACK_FORM_UPDATED", actorUserId: context.userId, organisationId: context.organisation.id, targetType: "EventFeedbackForm", targetId: saved.id, metadata: { eventId: context.event.id, isOpen: saved.isOpen, certificateEnabled: saved.certificateEnabled, certificateRequiresCheckIn: saved.certificateRequiresCheckIn }, client: tx });
 ```
+
+When the mutation replaces or clears an uploaded image (a logo, cover or photo), call `releaseUploads(previousUrls, newUrls)` from `lib/uploadCleanup.ts` **after** the save, as `updateOrganisation` does with `await releaseUploads([org.logoUrl], [logoUrl || null])`. It deletes a replaced file only when no other record still uses it, and never throws (a failure leaves the file for the hourly retention sweep). A new column that can hold an upload must be added to `IMAGE_COLUMNS` in the same file, or the sweep will treat its files as unused.
 
 `recordAuditEvent` metadata is typed `Record<string, string | number | boolean | null>`. Never put PII, names, tokens or answers in it (see the comment in `lib/audit.ts`). Saved views audits only the surface, never the view name.
 
@@ -125,10 +133,12 @@ export async function createCheckInList(input: unknown): Promise<ActionResult<Ch
 
 Rules for the wrapper:
 
-- `isActionRateLimited(bucket, subject)` (`lib/actionRateLimit.ts`) checks both the client IP and a SHA-256 fingerprint of the subject. Pass the user id. `proxy.ts` also applies a global `"action"` ceiling to every request carrying a `next-action` header.
+- `isActionRateLimited(bucket, subject)` (`lib/actionRateLimit.ts`) checks both the client address and a SHA-256 fingerprint of the subject. Pass the user id. The address comes from `lib/clientIp.ts` (trusted proxy header only, IPv6 grouped by /64), so don't read forwarding headers yourself.
+- Other helpers in `lib/actionRateLimit.ts`: `isUserRateLimited(bucket, userId)` is per user with no address key, for signed-in work that many people do from one venue network (the check-in desk uses `"checkinUser"`). `isRegistrationRateLimited(email)` applies the public sign-up limits (`rsvpIp`, `rsvpEmail` per mailbox, `rsvpIpDaily`) and returns the message to show. `checkSignInRateLimit` is only for password sign-in.
+- `proxy.ts` runs before every Server Action. In production it answers `403` to a page `POST` whose `Origin` is not the `NEXT_PUBLIC_BASE_URL` origin or a host in `ALLOWED_ACTION_ORIGINS`, then applies the `"action"` ceiling per address, or `"actionVerified"` per signed-in user or unlocked station under the per-address `"verifiedIp"` ceiling.
 - Return UI-safe messages. Catch unexpected errors and log a category only, as `updateOrganisation` does: `console.error("[organisation] update failed")`.
 - For Zod failures, `flattenZodErrors` in `app/actions/utils.ts` turns issues into `fieldErrors`.
-- Mutations that need a fresh sign-in (machine credentials, for example) call `hasRecentAuthentication()` from `lib/reauth.ts` and return `reauthRequired: true`.
+- Mutations that need a fresh sign-in call `hasRecentAuthentication()` from `lib/reauth.ts` (a completed sign-in within the last 10 minutes) and return `reauthRequired: true`, so the error toast from `components/auth/useActionErrorToast.ts` offers **Sign in again**. It is called by machine credentials (`app/actions/api-clients.ts`), webhook endpoint changes (`app/actions/webhooks.ts`), membership changes (`app/actions/membership.ts`), the door-station PIN (`app/actions/checkin-station.ts`), and account security (`app/actions/account.ts`, `app/actions/security.ts`).
 - Super-admin actions start with `await requireSuperAdminMfa()` instead (`app/actions/instance-settings.ts`).
 - Call `revalidatePath(...)` for pages that render the changed data.
 
@@ -180,7 +190,9 @@ Cover at least: signed out, wrong role, another organisation's id, invalid input
 
 ## Checklist
 
-- [ ] Input schema is strict and bounded; tenant resolved from slug/id on the server
+- [ ] Input schema is strict and bounded; tenant resolved from slug/id on the server; names, image URLs and slugs use the shared rules
+- [ ] Sensitive change gated by `hasRecentAuthentication()` with `reauthRequired: true`
+- [ ] Replaced or cleared uploads released with `releaseUploads` after the save
 - [ ] Logic lives in `lib/core/` if any other surface (mobile API) may need it
 - [ ] `auth()` (or `requireOrgRole` / `requireSuperAdminMfa`) runs before any read of tenant data
 - [ ] Permission checked with `lib/permissions.ts` or `lib/eventAccess.ts`; unknown and foreign ids give the same answer

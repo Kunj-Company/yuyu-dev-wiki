@@ -67,7 +67,8 @@ Run the narrowest relevant checks while developing, then proportionate checks be
 | Anything that ships | `npm run build`, `git diff --check` |
 | Routing, auth, public flows | `npm run test:e2e` (development server) |
 | Security, headers, auth, tickets, public flows | `npm run test:e2e:production` (standalone build, run after `npm run build`) |
-| Schema | `npm run db:status`, `npm run db:verify`, the lock checklist in `docs/production-operations.md`, and new enum values recorded in the rollback notes of `docs/PRODUCTION_RELEASE.md` |
+| Schema | `npm run db:status`, `npm run db:verify`, `node scripts/check-migration-order.mjs origin/main` (a new migration must sort after every existing one, see [Change the schema](/guides/change-the-schema)), the lock checklist in `docs/production-operations.md`, and new enum values recorded in the rollback notes of `docs/PRODUCTION_RELEASE.md` |
+| A new state-changing route handler | Record its decision in the inventory in `tests/unit/same-origin-guard.test.ts`, and use the same-origin guard and a bounded body where it applies (see [Add a page or route](/guides/add-a-page-or-route)) |
 | Production configuration | `npm run production:check` |
 | CSS or Tailwind | A clean build. A stale `.next/cache` can keep serving old CSS |
 | A help-centre article | `npx vitest run tests/unit/help-content.test.ts` |
@@ -95,31 +96,42 @@ Write test, release and upgrade reports to `test-reports/` at the repository roo
 
 ## What CI runs
 
-Two workflows run on every pull request and on pushes to `main`. A third publishes images after a green Quality gate on `main`.
+Two workflows run on every pull request and on pushes to `main`. A third publishes images after a green Quality gate on `main`. All three follow the same hardening:
+
+- Every action is pinned to a full commit SHA, with a comment naming the release. Update the SHA and the comment together.
+- Workflows default to no token permissions (`permissions: {}`), and each job asks for `contents: read`.
+- CI and the Quality gate use a `concurrency` group per pull request, so a new push cancels the run for the previous one. Runs for pushes to `main` are keyed by commit and never cancelled, so every `main` commit gets the full gate that image publishing waits for.
 
 ### `ci.yml` (workflow "CI")
 
 | Job | Steps |
 | --- | --- |
-| `quality` (Node 20, no database) | `npm ci` → `npx prisma validate` → `npm run lint` → `npx next typegen && npx tsc --noEmit` → `npm run test:unit` → `npm run build` → `npm audit --omit=dev --audit-level=high` |
-| `migration-integrity` (Postgres 16 service) | `npm ci` → `npm run db:deploy` → `npm run db:verify` |
+| `quality` (Node 22, no database) | `npm ci` → on pull requests, **New migrations sort after the existing ones** (`node scripts/check-migration-order.mjs origin/<base>`) → `npx prisma validate` → `npm run lint` → `npx next typegen && npx tsc --noEmit` → `npm run test:unit` → `npm run build` → `npm audit --omit=dev --audit-level=high` |
+| `migration-integrity` (Node 22, Postgres 16 service) | `npm ci` → `npm run db:deploy` → `npm run db:verify` |
 
-### `quality.yml` (workflow "Quality gate")
+The migration-order step fails when a migration directory isn't named `<14-digit timestamp>_<snake_case_name>`, when a migration that exists on the base branch was removed or renamed, when two migrations share a timestamp, or when a new migration sorts before an existing one. `prisma migrate deploy` applies migrations in name order, and several migrations on `main` carry future timestamps, so a migration named with today's time by `prisma migrate dev` can sort before them. Rename it by hand to a timestamp after the newest one.
 
-Runs with Postgres 16 and Redis 7 services and a CI-only environment (placeholder secrets, `SMTP_SERVICE=test`, `ALLOW_INSECURE_PRODUCTION_TESTS=1`). In order:
+### `quality.yml` (workflow "Quality gate", job `verify`)
+
+Runs on Node 22 with Postgres 16 and Redis 7 services, a 45-minute timeout, and a CI-only environment (throwaway secrets, two different keys for `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` and `MFA_ENCRYPTION_KEY`, `SMTP_SERVICE=test`, `ALLOW_INSECURE_PRODUCTION_TESTS=1`). In order:
 
 1. `npm ci`, `npm audit --omit=dev`
 2. `npm run db:deploy`, `npm run db:verify`
 3. `npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code`. The migrated database must match `schema.prisma` exactly, with no drift
 4. `npm run lint`, `npx next typegen && npx tsc --noEmit`
 5. `npm run test:unit`, `npm run test:coverage`, `npm run test:integration`
-6. `npm run production:check`, `npm run build`
-7. `docker build` of the image, then a smoke test: the container must answer `GET /api/health`, and `sharp` must load inside it
-8. `npx playwright install --with-deps chromium`, then `npm run test:e2e:production` with `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` (each browser context gets its own client IP, so per-IP limits don't couple tests) and `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`
+6. `npm run production:check -- --allow-insecure-test-mode`, `npm run build`
+7. `docker build` of the image with `YUYU_BUILD_SHA`, then a smoke test: the container must answer `GET /api/health`, and `sharp` must load inside it
+8. **Build and smoke-test the migration image**: `docker build --target migrator`, fail if `eslint`, `typescript`, `vitest` or `@playwright/test` is in its `node_modules`, then run `npx prisma migrate status` from it against the migrated database
+9. `npx playwright install --with-deps chromium`, then `npm run test:e2e:production` with `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` (each browser context gets its own client IP, so per-IP limits don't couple tests), `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`, and `SUPER_ADMIN_EMAIL` set for `legal-pages.spec.ts`, which creates that super-admin for the run
 
 ### `publish-images.yml` (workflow "Publish Docker Hub images")
 
-Triggered by a successful Quality gate run from a push to `main` in this repository, never from a PR or fork. It validates its settings, then builds and pushes the `migrator` and `runner` targets for `linux/amd64` and `linux/arm64`, tagged `sha-<commit>-<run id>-<attempt>`. See [Deployment](/reference/deployment).
+Triggered by a successful Quality gate run from a push to `main` in this repository, never from a PR or fork. It validates its settings, then builds and pushes the `migrator` and `runner` targets for `linux/amd64` and `linux/arm64`, tagged `sha-<commit>-<run id>-<attempt>`, with `YUYU_BUILD_SHA` set to the commit. Pushed images carry build provenance (`mode=max`) and an SBOM. See [Deployment](/reference/deployment).
+
+### Dependabot
+
+`.github/dependabot.yml` proposes weekly updates for npm (grouped as `prisma`, `next`, `react` and `minor-and-patch`, at most five open PRs), GitHub Actions (one `actions` group) and the Dockerfile (one `base-images` group, ignoring major Node versions). A Dependabot PR is an ordinary pull request: it runs CI and the Quality gate, and it is merged like any other, with a merge commit and one at a time. Security-sensitive packages use exact or patch ranges in `package.json` (`next`, `next-auth`, `sanitize-html`, `sharp`, `jose`, `ioredis`), so a newer minor release of one of them is picked up only by changing `package.json`.
 
 ## Reproducing a CI failure locally
 
@@ -128,7 +140,7 @@ Triggered by a successful Quality gate run from a push to `main` in this reposit
 | `prisma validate` | `npx prisma validate` (needs `DATABASE_URL` set, even though it doesn't connect) |
 | Schema drift | `npx prisma migrate diff --from-url "postgresql://yuyu:yuyu_dev@localhost:5432/yuyu_test" --to-schema-datamodel prisma/schema.prisma --exit-code` against a freshly migrated disposable database |
 | Type check | `npx next typegen && npx tsc --noEmit`. Run `typegen` first, as CI does, so Next.js's generated types are current |
-| `production:check` | Reads only the process environment (it doesn't load `.env`) and requires production values such as HTTPS `AUTH_URL` and `rediss://` Redis. CI passes because it exports every required variable plus `ALLOW_INSECURE_PRODUCTION_TESTS=1`, and GitHub Actions sets `CI=true` |
+| `production:check` | Reads only the process environment (it doesn't load `.env`) and requires production values such as HTTPS `AUTH_URL` and `rediss://` Redis. CI passes because it exports every required variable plus `ALLOW_INSECURE_PRODUCTION_TESTS=1`, GitHub Actions sets `CI=true`, and it runs `npm run production:check -- --allow-insecure-test-mode`. Without that flag the check refuses the test mode |
 | e2e production | `npm run build && npm run test:e2e:production` with a migrated `DATABASE_URL`. Every browser spec seeds its own fixtures through Prisma |
 
 ## Further reading

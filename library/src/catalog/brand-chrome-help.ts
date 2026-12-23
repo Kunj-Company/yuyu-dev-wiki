@@ -141,8 +141,8 @@ const docs: ComponentDoc[] = [
     name: "SiteHeader",
     group: "Chrome",
     source: "components/chrome/SiteHeader.tsx",
-    description: "Yuyu's own marketing and public header: lockup, primary links, colour-mode toggle and sign-in or dashboard actions, with a menu sheet below 1024px. Also exports YuyuWordmark, the lockup as a home link.",
-    exports: ["SiteHeader", "YuyuWordmark"],
+    description: "Yuyu's own marketing and public header: the instance mark, primary links, colour-mode toggle and sign-in or dashboard actions, with a menu sheet below 1024px. Also exports YuyuWordmark, the instance mark as a home link, and InstanceMark.",
+    exports: ["SiteHeader", "YuyuWordmark", "InstanceMark"],
     props: [
       { title: "SiteHeader", items: [{ name: "(none)", type: "-", description: "Takes no props. Reads the pathname for the active link and the auth session for guest or signed-in actions." }] },
       {
@@ -152,9 +152,17 @@ const docs: ComponentDoc[] = [
           { name: "size", type: '"sm" | "md"', default: '"sm"', description: "Passed to DotLockup." },
         ],
       },
+      {
+        title: "InstanceMark",
+        items: [
+          { name: "branding", type: "InstanceBranding", required: true, description: "From lib/instanceBranding. Shows the instance logo, else a custom instance name as text, else the Yuyu lockup." },
+          { name: "size", type: '"sm" | "md"', default: '"sm"', description: "Passed to DotLockup." },
+        ],
+      },
     ],
     notes: [
       "Sticky at the top with a blurred canvas background.",
+      "A super-admin can set an instance name and logo (Super admin → Settings → Branding and home page). YuyuWordmark reads them from the InstanceBranding context and labels the link \"<name> home\". With nothing saved it shows the Yuyu lockup, as in the gallery.",
       "The Features link is guest-only and hidden once signed in.",
       "In the gallery the route and session come from shims: setDemoPathname and setDemoSession.",
     ],
@@ -166,10 +174,19 @@ const docs: ComponentDoc[] = [
     group: "Chrome",
     source: "components/chrome/SiteFooter.tsx",
     description: "Footers for every surface: SiteFooter for Yuyu's own pages, EventFooter for event-facing pages and EmbedCredit for embedded events.",
-    exports: ["SiteFooter", "EventFooter", "EmbedCredit"],
-    props: [{ items: [{ name: "(none)", type: "-", description: "SiteFooter, EventFooter and EmbedCredit take no props. SiteFooter reads the pathname and auth session to add Dashboard and Account links for signed-in people." }] }],
+    exports: ["SiteFooter", "EventFooter", "EmbedCredit", "SiteFooterCredit", "EventFooterLinks"],
+    props: [
+      { items: [{ name: "(none)", type: "-", description: "SiteFooter, EventFooter and EmbedCredit take no props. SiteFooter reads the pathname and auth session to add Dashboard and Account links for signed-in people." }] },
+      {
+        title: "SiteFooterCredit and EventFooterLinks",
+        items: [
+          { name: "credit", type: "HostingCredit", required: true, description: "From lib/hostingCredit: { enabled: false } hides the \"Hosted on\" credit." },
+          { name: "poweredBy", type: "boolean", default: "false", description: "SiteFooterCredit only. Adds the small \"Powered by Yuyu\" credit, which stays when an instance has custom branding." },
+        ],
+      },
+    ],
     notes: [
-      "'Hosted on Idlistack' lives in the footers, never in the top nav.",
+      "The \"Hosted on\" credit lives in the footers, never in the top nav. It is an instance setting (Super admin → Settings → Hosting credit): hidden, another provider, or the default IdliStack credit, read from the HostingCredit context.",
       "EmbedCredit renders inside the organiser's iframe and opens Yuyu in a new tab.",
     ],
     related: ["site-header", "event-context-header", "dot-mark"],
@@ -212,7 +229,7 @@ const docs: ComponentDoc[] = [
     notes: [
       "The shell sizes itself with min-h-dvh and a sticky h-dvh sidebar, so it fills the viewport. The gallery contains it in a fixed-height scroll box and overrides those heights.",
       "The current organisation is read from the URL (/dashboard/<slug>/...); on /dashboard it shows the organisation list instead.",
-      "Settings is for OWNER and ADMIN. Series and Members are hidden from COLLABORATOR.",
+      "Settings and Event groups are for OWNER and ADMIN. Series and Members are hidden from COLLABORATOR.",
       "ShellUser and ShellOrganisation are types from lib/appShell.",
     ],
     related: ["site-header", "color-mode-toggle"],

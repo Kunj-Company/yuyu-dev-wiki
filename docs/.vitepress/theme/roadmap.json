@@ -1,5 +1,6 @@
 {
   "source": "https://github.com/twilighty-abhi/yuyu/blob/main/docs/FUTURE_PHASES.md",
+  "issues": "https://github.com/twilighty-abhi/yuyu/issues",
   "items": [
     { "title": "Security scanning and a disclosure policy", "detail": "Automated SAST, secret scanning and container scanning, plus a documented vulnerability-disclosure policy.", "area": "Security", "priority": "high" },
     { "title": "Wider automated test coverage", "detail": "Cover every Server Action, role boundary, cross-tenant access attempt and failure or rollback path.", "area": "Security", "priority": "high" },
@@ -7,8 +8,8 @@
     { "title": "Scheduled reminders and unsubscribe management", "detail": "Scheduled reminders, delivery preferences and unsubscribe management for attendee emails.", "area": "Communication", "priority": "high" },
     { "title": "Emails for team invitations and join requests", "detail": "Today these appear only on the team and ticket pages, with no email.", "area": "Communication", "priority": "high" },
 
+    { "title": "Cache judging aggregates for large hackathons", "detail": "The Judging tab recomputes the ranking and progress on every view. Cache them per event, invalidated by score, review, assignment and award writes, with a measured target.", "area": "Scale", "priority": "medium", "issue": 120 },
     { "title": "Independent penetration test", "detail": "A pen test and threat-model review before handling sensitive or regulated data.", "area": "Security", "priority": "medium" },
-    { "title": "One-time inbox verification for certificates", "detail": "Replace email-knowledge eligibility when certificates carry value or personal data.", "area": "Security", "priority": "medium" },
     { "title": "Step-up sign-in for destructive actions", "detail": "Optional extra authentication for especially destructive organiser and super-admin operations.", "area": "Security", "priority": "medium" },
     { "title": "Audited organiser exports", "detail": "Record the purpose and approval for organiser data exports.", "area": "Privacy", "priority": "medium" },
     { "title": "Calendar feeds and calendar sync", "detail": "Calendar feeds and synchronisation with external calendars.", "area": "Product", "priority": "medium" },

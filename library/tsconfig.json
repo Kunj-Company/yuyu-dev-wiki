@@ -8,6 +8,7 @@
       "next/link": ["src/shims/next-link.tsx"],
       "next/navigation": ["src/shims/next-navigation.ts"],
       "next-auth/react": ["src/shims/next-auth-react.ts"],
+      "@/lib/signOut.client": ["src/shims/signOut-client.ts"],
       "@/components/auth/useAuthSession": ["src/shims/useAuthSession.ts"],
       "@/lib/appShell": ["src/shims/appShell.ts"],
       "@/content/help/screenshots.json": ["src/shims/screenshots.json"],
