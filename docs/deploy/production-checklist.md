@@ -1,6 +1,6 @@
 # Production readiness checklist
 
-A consolidated go-live checklist for a self-hosted Yuyu instance. It merges `docs/PRODUCTION_RELEASE.md`, `docs/SECURITY.md` and what `scripts/check-production-env.mjs` enforces. The repository's rule is that a release is not done until every item is complete and recorded in the deployment change. Tick them off in your change record, not on this page.
+A consolidated go-live checklist for a self-hosted Yuyu instance. It merges `docs/PRODUCTION_RELEASE.md`, `docs/SECURITY.md`, the changelog's upgrade notes and what `scripts/check-production-env.mjs` enforces. The repository's rule is that a release is not done until every item is complete and recorded in the deployment change. Tick them off in your change record, not on this page.
 
 ::: warning What the preflight does and does not prove
 `npm run production:check` validates the environment only. It cannot see the database, the proxy, the bucket or your backups. Everything under [Infrastructure](#infrastructure) and [Verify after deploy](#verify-after-deploy) is on you. This checklist is also not a substitute for an external security review. `docs/SECURITY.md` says so itself.
@@ -10,55 +10,63 @@ Item sources are noted so you can check them. The PR-review checklist in [Securi
 
 ## Infrastructure
 
-- [ ] PostgreSQL with TLS, encryption at rest, daily backups, point-in-time recovery and a documented restore drill
+- [ ] PostgreSQL with TLS and a verifiable server certificate (or its CA bundle at hand), encryption at rest, daily backups, point-in-time recovery and a documented restore drill
 - [ ] Redis on `rediss://`. The app fails closed for security-sensitive traffic when Redis is down
-- [ ] A private S3-compatible bucket. Workload or IAM role preferred. Endpoint (if custom) is HTTPS
-- [ ] A transactional email provider with a verified sending domain, SPF, DKIM, DMARC, bounce handling and alerting
+- [ ] A private S3-compatible bucket. Workload or IAM role preferred. Endpoint (if custom) is HTTPS. The credential may put, get, delete and list objects (retention deletes unused uploads)
+- [ ] A transactional email provider with a verified sending domain, SPF, DKIM, DMARC, bounce handling and alerting. Its sending limit is known, so the sending rate can be set to match
 - [ ] TLS termination and a WAF or CDN in front of the app. The container port is private
-- [ ] The proxy overwrites the trusted client-IP header and nothing can reach the origin directly ([Reverse proxy and TLS](/deploy/reverse-proxy))
+- [ ] The edge is the only way to reach the app and any inner proxy, reports the client address as [Reverse proxy and TLS](/deploy/reverse-proxy#client-address) describes, sets `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` itself, and refuses `TRACE`
+- [ ] Behind Cloudflare: origin locked to Cloudflare (Tunnel, a firewall limited to Cloudflare's ranges, or Authenticated Origin Pulls), "Pseudo IPv4" off, and Email Address Obfuscation off for the hostname
+- [ ] A caching CDN in front if you expect launch spikes from one large network (anonymous page renders are limited to 240 a minute per address)
 - [ ] The proxy does not buffer `/api/ticket/:token/events` and allows idle reads of at least 30 s. Request-body limit is at least 6 MB
 - [ ] Outbound access from every app process: PostgreSQL, Redis, storage, SMTP (typically 465 or 587), alert webhook (HTTPS 443), organisation webhook receivers (443 and 8443), and Google endpoints if Google sign-in is used
-- [ ] If Cloudflare proxies the app, Email Address Obfuscation is off for the hostname
 - [ ] Centralised, PII-scrubbed logs, error reporting, uptime checks and alerts for database, Redis, outbox, mail and backup failures
-- [ ] A dedicated private bucket for backups (separate from the asset bucket), with encryption at rest and a narrowly scoped credential
+- [ ] A dedicated private bucket for backups (separate from the asset bucket), with encryption at rest and a narrowly scoped credential. Optionally an age key pair for client-side backup encryption, with the private key off the backup host
+- [ ] The operations host has PostgreSQL client tools compatible with the server (16 or newer when `DATABASE_URL` has no `sslcert`) and Node.js 22.12 or later
 
 ## Environment and secrets
 
-Checked by `scripts/check-production-env.mjs`. Run `node --env-file=/secure/path/yuyu.env scripts/check-production-env.mjs` and require `Production environment preflight passed.`
+Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. Run `node --env-file=/secure/path/yuyu.env scripts/check-production-env.mjs` and require `Production environment preflight passed.`
 
 - [ ] All twelve required variables are set: `DATABASE_URL`, `AUTH_SECRET`, `AUTH_URL`, `NEXT_PUBLIC_BASE_URL`, `REDIS_URL`, `CRON_SECRET`, `HEALTHCHECK_SECRET`, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, `MFA_ENCRYPTION_KEY`, `TRUSTED_PROXY_IP_HEADER`, `S3_BUCKET`, `S3_REGION`
 - [ ] `AUTH_SECRET`, `CRON_SECRET` and `HEALTHCHECK_SECRET` are each at least 32 characters
+- [ ] Every one of the five secrets was generated independently (`openssl rand -base64 32`): not a value from the repository's templates or workflows, no placeholder wording, not predictable, and not equal to another secret, `S3_SECRET_ACCESS_KEY`, `SMTP_PASSWORD`, `AUTH_GOOGLE_SECRET` or the password in `DATABASE_URL` or `REDIS_URL`
 - [ ] `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is valid base64 of 16, 24 or 32 bytes, and equals the value the image was built with
-- [ ] `MFA_ENCRYPTION_KEY` is valid base64 of exactly 32 bytes, identical on every replica and job, and stable across releases
+- [ ] `MFA_ENCRYPTION_KEY` is valid base64 of exactly 32 bytes, differs from the Server Actions key, is identical on every replica and job, and is stable across releases
 - [ ] `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` are the same HTTPS origin
-- [ ] `DATABASE_URL` has `sslmode=require`, `verify-ca` or `verify-full`
+- [ ] `DATABASE_URL` has `sslmode=require&sslaccept=strict`, plus `sslcert=<absolute path>` for a private CA with the file mounted. No `verify-ca` or `verify-full`, and no TLS parameter or `host` given twice
+- [ ] `DATABASE_URL` sets `connection_limit` and `pool_timeout`, and replicas × `connection_limit` plus the migration job stays below `max_connections`
+- [ ] `DATABASE_TLS_ALLOW_UNVERIFIED` is unset, or its use is a recorded decision for a provider whose certificate cannot be verified
 - [ ] `REDIS_URL` starts with `rediss://`
 - [ ] `S3_ENDPOINT`, if set, is `https://`. `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are both set or both absent
-- [ ] `TRUSTED_PROXY_IP_HEADER` is one of `cf-connecting-ip`, `x-forwarded-for`, `x-real-ip`, and is the header your edge really overwrites
+- [ ] `TRUSTED_PROXY_IP_HEADER` is one of `cf-connecting-ip`, `x-forwarded-for`, `x-real-ip`, and with `x-forwarded-for`, `TRUSTED_PROXY_HOPS` (1 to 10) equals the number of trusted proxies that append to it
 - [ ] If an environment SMTP fallback exists, it has `SMTP_USER` and `SMTP_PASSWORD`, or `SMTP_ALLOW_UNAUTHENTICATED=1` is set deliberately for a private relay
-- [ ] `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS` and `WEBHOOKS_ALLOW_PRIVATE_TARGETS` are not set
+- [ ] `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS`, `WEBHOOKS_ALLOW_PRIVATE_TARGETS` and `ALLOW_PLAINTEXT_LOCAL_SERVICES` are not set
 - [ ] Secrets come from a secrets manager or an owner-only file. They are not in logs, shell traces or deployment records
 - [ ] `SUPER_ADMIN_EMAIL` is set (recommended in `docs/CONFIGURATION.md`)
-- [ ] `ALLOWED_ACTION_ORIGINS` is empty unless a trusted CDN or proxy uses a different host for Server Actions. `ALLOWED_EMBED_ORIGINS` lists only exact HTTPS origins you want to permit
-- [ ] If the mobile apps ship: `GOOGLE_MOBILE_CLIENT_IDS`, `ANDROID_APP_SHA256_CERT_FINGERPRINTS` and `APPLE_APP_IDS` are set, and `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association` respond correctly
+- [ ] `ALLOWED_ACTION_ORIGINS` is empty unless a trusted CDN or proxy uses a different host. If set, it is set both for the image build and at runtime. `ALLOWED_EMBED_ORIGINS` lists only exact HTTPS origins you want to permit
+- [ ] If the mobile apps ship: `GOOGLE_MOBILE_CLIENT_IDS` (required for Google sign-in in the apps, entries ending in `.apps.googleusercontent.com`), `ANDROID_APP_SHA256_CERT_FINGERPRINTS` and `APPLE_APP_IDS` are set, and `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association` respond correctly
 - [ ] If Google sign-in is enabled: `https://<your host>/api/auth/callback/google` is registered with Google
+- [ ] `UV_THREADPOOL_SIZE` is 16 (set by the image and the chart; set it yourself on other runtimes)
 
 ## Build and images
 
 - [ ] The commit's Quality gate run is green ([CI/CD](/deploy/ci-cd))
-- [ ] Both images (`runner` and `migrator`) were built from the same commit with the same immutable tag. Nothing deploys `latest`
-- [ ] The application image was built with `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` as a BuildKit secret and `NEXT_PUBLIC_BASE_URL` set to the production origin
+- [ ] Both images (`runner` and `migrator`) were built from the same commit with the same immutable tag, or are pinned by digest. Nothing deploys `latest`
+- [ ] The application image was built with `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` as a BuildKit secret, `NEXT_PUBLIC_BASE_URL` set to the production origin, and `YUYU_BUILD_SHA` set to the commit
 - [ ] Image repositories are private
-- [ ] If publishing from Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE`, `NEXT_PUBLIC_BASE_URL`, `DOCKERHUB_TOKEN` and `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` are set. Otherwise build from source
+- [ ] If publishing from Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE`, `NEXT_PUBLIC_BASE_URL`, `DOCKERHUB_TOKEN` and `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` are set as repository Actions variables and secrets. Otherwise build from source
+- [ ] On Helm: chart 0.2.0 values reviewed (Ingress `tls` or `tlsTerminatedUpstream`, `database.caSecret`, migration Job secret keys, optional NetworkPolicy)
 
 ## Database and migrations
 
-- [ ] Pending migrations are reviewed. Release notes and the changelog are read for lock and overlap warnings
+- [ ] Pending migrations are reviewed. Release notes and the changelog are read for lock and overlap warnings ([Operations](/deploy/operations#upgrades-and-rollback))
 - [ ] A backup exists, was verified, and was copied off the host. The running image tag and the backup file name are recorded
-- [ ] Long transactions are ended before migrating (the `pg_stat_activity` query in [Operations](/deploy/operations#upgrades-and-rollback))
+- [ ] Long transactions are ended before migrating (the `pg_stat_activity` query in [Operations](/deploy/operations#locks))
+- [ ] Migrations that lock `RSVP` or `Event` run outside doors-open hours
 - [ ] The migrator ran once, with a lock timeout on its own `DATABASE_URL` when the release notes call for it
-- [ ] `node scripts/verify-production-schema.mjs` (or `npm run db:verify`) passes
-- [ ] `node scripts/check-instance-secrets.mjs` passes with the production environment
+- [ ] `node scripts/verify-production-schema.mjs` (or `npm run db:verify`) passes, with no unhashed invite-link warning left after the rollout
+- [ ] `node scripts/check-instance-secrets.mjs` passes with the production environment, and prints no super-admin warning
 - [ ] `npm run storage:migrate` was run if legacy database-backed assets remain
 - [ ] The app runs with a least-privileged database role. Migrations use a migration role
 
@@ -76,43 +84,46 @@ For a first release, or any release the notes flag as risky ([Staging environmen
 - [ ] Quiet window chosen. Exports, PDF reports and large sends avoided
 - [ ] If the release notes forbid old and new running together, the old container was stopped first (Docker) or the strategy is `Recreate` (Helm)
 - [ ] The app was replaced with the new immutable image. On Helm the migration hook ran green
-- [ ] A rollback owner is named, and the rollback path (image only, or restore) is decided ([Operations](/deploy/operations#upgrades-and-rollback))
+- [ ] A rollback owner is named, and the rollback path (image only, or restore) is decided ([Operations](/deploy/operations#rollback-paths))
+- [ ] Organisers and users were told about visible changes, such as a one-time sign-out ([Operations](/deploy/operations#tell-organisers-and-users))
 
 ## Verify after deploy
 
 - [ ] `GET /api/health` returns 200 locally and through the public HTTPS origin
-- [ ] `GET /api/health/db` with `Authorization: Bearer $HEALTHCHECK_SECRET` returns 200. The readiness probe or monitor uses it
+- [ ] `GET /api/health/db` with `Authorization: Bearer $HEALTHCHECK_SECRET` returns 200 and the expected `X-Yuyu-Build`. The readiness probe or monitor uses it
+- [ ] The forged-header check passes from outside: forged `X-Forwarded-For` values still end in 429, and a second network is not throttled ([Reverse proxy and TLS](/deploy/reverse-proxy#verify))
 - [ ] The `outbox-scheduler` row in `OperationalHeartbeat` advances about every 60 s
 - [ ] An independent scheduler calls `POST /api/internal/outbox` every minute with `Authorization: Bearer $CRON_SECRET` and a timeout of at least 60 s
 - [ ] No new permanently failed email: `OutboxMessage` has no fresh `FAILED` rows with `PermanentOutboxError`
 - [ ] **Send test email** in Super admin, Settings succeeds. **Send test message** succeeds if an alert webhook is configured
-- [ ] An *Instance started* note arrived at the alert webhook, and alert delivery is confirmed
+- [ ] An *Instance started* note arrived at the alert webhook, with no relaxed-transport or super-admin warning
 - [ ] Redis health and the error rate are normal
 - [ ] Smoke tests pass: `/help`, one published event page, one old ticket, one short link, a check-in, and a machine API v1 call
+- [ ] One-off steps from the release notes are done (for the December release: `clear-invalid-upload-urls.mjs`, then the invite-hash `UPDATE` after a rolling deploy)
 - [ ] The release, backup point, migration version and rollback owner are recorded
 
 ## First-time admin setup
 
-- [ ] The super-admin account has enrolled authenticator MFA. Super-admin access requires a fresh TOTP step-up and is blocked until MFA is enrolled
-- [ ] SMTP is saved in Super admin, Settings, and an environment SMTP fallback is kept in the secrets store for disaster recovery
+- [ ] The super-admin account has enrolled authenticator MFA. Super-admin access requires a fresh TOTP step-up and is blocked until MFA is enrolled, and the server warns at each start until then
+- [ ] SMTP is saved in Super admin, Settings, the sending rate matches the provider (20 for Gmail and Google Workspace), and an environment SMTP fallback is kept in the secrets store for disaster recovery
 - [ ] Optional: Google sign-in saved in the panel. Optional: alerts webhook saved and tested
 - [ ] High-risk organisers are required to enable authenticator MFA at `/account/security`. Google-based users are covered by your organisation's Google MFA policy
 
 ## Operating controls
 
-- [ ] Privacy, cookie, acceptable-use, retention and incident-response policies are published
+- [ ] Privacy, cookie, acceptable-use, retention and incident-response policies are published. The built-in privacy and terms pages were reviewed by someone who knows the applicable law
 - [ ] Organiser data-export approvals, account export and delete handling, retention periods and a subprocessor register are defined
 - [ ] A security-contact address is published, and breach notification responsibilities are documented for each region you serve
 - [ ] Restore drills, access reviews, dependency scans, load tests and security tests are scheduled. Point-in-time recovery is tested every quarter with the recovery time and data-loss window recorded
 - [ ] Alerts exist for failed backups, failed migrations, a stale outbox heartbeat, queue growth, outbox messages in `FAILED`, unavailable Redis, elevated 5xx rates and database saturation
-- [ ] Rotation of `AUTH_SECRET`, `CRON_SECRET`, OAuth, SMTP and database credentials through the secrets manager has been rehearsed ([Operations](/deploy/operations#secret-rotation))
+- [ ] Rotation of `AUTH_SECRET` (signs everyone out), `CRON_SECRET`, OAuth, SMTP and database credentials through the secrets manager has been rehearsed ([Operations](/deploy/operations#secret-rotation))
 - [ ] An independent security review is booked before processing sensitive or regulated data
 
 ## Hostname change
 
 Only when replacing an existing hostname, do all of these in one deployment:
 
-- [ ] `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` updated, and the application rebuilt
+- [ ] `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` updated, and the application rebuilt (with `ALLOWED_ACTION_ORIGINS` too, if used)
 - [ ] Google OAuth callback and origin updated
 - [ ] DNS, TLS, CDN or WAF, scheduler and monitoring targets updated
 - [ ] An HTTPS redirect from the old host stays in place so shared event, ticket, certificate and invitation links keep working. Users may need to sign in again, because cookies are host-specific
@@ -121,10 +132,11 @@ Only when replacing an existing hostname, do all of these in one deployment:
 
 These come from `docs/SECURITY.md`. Decide on each:
 
-- [ ] Certificate eligibility proves knowledge of the confirmed attendee email, not control of that inbox
+- [ ] Guest registration does not verify the address. Anyone can register an address they do not own; the ticket goes only to that address, and the confirmation emails it causes are limited per mailbox, per client address and per event
+- [ ] Certificates go to whoever holds the guest's ticket token (personal feedback link) or controls the registered inbox
 - [ ] Google OAuth accounts do not use the app's sign-in TOTP challenge. They must still enrol application TOTP before entering the super-admin panel
 - [ ] Automated test coverage is broad but low in percentage. Do not make a high-assurance claim without more authorisation and mutation-path tests
-- [ ] A wrong `TRUSTED_PROXY_IP_HEADER` throttles all users together
+- [ ] A wrong `TRUSTED_PROXY_IP_HEADER` or `TRUSTED_PROXY_HOPS` throttles all users together, or (with too many hops, or a reachable origin) lets a client choose its rate-limit identity. The application cannot detect that
 
 ## Further reading
 

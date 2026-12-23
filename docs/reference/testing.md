@@ -2,6 +2,8 @@
 
 Yuyu has three main automated layers (Vitest unit, Vitest against PostgreSQL, Playwright), plus two manual tools for performance measurement and help-centre screenshots. Run the narrowest layer while you work, then the full set before you open a PR. CI runs all three main layers, but runs e2e only in production mode (`test:e2e:production`).
 
+At commit `b770fe66` there are 266 unit test files (`tests/unit/`), 104 PostgreSQL suites (`tests/integration/*.db.test.ts`) and 35 Playwright specs (`tests/e2e/*.spec.ts`). `docs/TESTING.md` lists what each suite covers.
+
 ## Test layers
 
 | Layer | Tool | Config | Location | Command | Needs running |
@@ -104,7 +106,7 @@ Never point `TEST_DATABASE_URL` at `yuyu_dev`, staging or production. The suites
 
 `npm run test:e2e:production` runs `scripts/prepare-standalone.mjs`, which copies `public/` and `.next/static` into `.next/standalone`. It then sets `PLAYWRIGHT_PRODUCTION_SERVER=1`, so Playwright starts `node .next/standalone/server.js`. Run `npm run build` first.
 
-The standalone server runs with `NODE_ENV=production`, so `validateRuntimeEnvironment()` (`lib/env.ts`, called from `instrumentation.ts`) applies. Locally, use the same variables as the `env:` block of `.github/workflows/quality.yml`. That includes `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, which allows HTTP origins and non-TLS PostgreSQL and Redis. `webhooks.spec.ts` also needs `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`. CI sets `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` for this step so that each browser context gets its own client IP.
+The standalone server runs with `NODE_ENV=production`, so `validateRuntimeEnvironment()` (`lib/env.ts`, called from `instrumentation.ts`) applies. Locally, use the same variables as the `env:` block of `.github/workflows/quality.yml`. That includes `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, which allows HTTP origins, non-TLS PostgreSQL and Redis, and the workflow's published throwaway secrets (two different AES keys, because reuse is refused in every mode). `webhooks.spec.ts` also needs `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`, and `legal-pages.spec.ts` needs `SUPER_ADMIN_EMAIL=legal-pages-admin@example.test` (it creates that super-admin with an authenticator for the run). CI sets `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` for this step so that each browser context gets its own client IP.
 
 Use production mode for changes to security, headers, auth, tickets and public flows. Some assertions differ by mode: `teams.spec.ts` expects `no-store` only under production, because `next dev` sends its own `no-cache`.
 
@@ -123,22 +125,57 @@ These unit tests read source files or contracts and fail when a structural rule 
 | `super-admin-insights.test.ts` | `SECURITY_AUDIT_ACTIONS` (`lib/superAdminInsights.ts`) lists every audit action that a data-export `route.ts` records |
 | `help-content.test.ts` | Help manifest slugs are unique and safe, the manifest matches the MDX files one to one, and every link, anchor and screenshot resolves |
 | `event-capabilities.test.ts` | The dashboard permission matrix in `docs/PERMISSIONS.md` for every role and grant |
-| `production-check-script.test.ts` | `scripts/check-production-env.mjs` behaviour, including refusing `WEBHOOKS_ALLOW_PRIVATE_TARGETS` |
 | `proxy-headers.test.ts`, `next-config-headers.test.ts`, `robots.test.ts` | `no-store`, `no-referrer`, framing and crawler rules for capability pages |
 | `mobile-dto.test.ts`, `team-dto.test.ts`, `judging-dto.test.ts`, `webhooks.test.ts` | Forbidden-field regressions: DTOs never expose emails, answers or tokens |
 | `help-screens-guard.test.ts` | The screenshot seed runs only with `HELP_SCREENS_SEED=1`, outside production, against a local database |
+| `ci-workflow-hardening.test.ts` | Workflows pin every action to a commit SHA and grant no token permissions beyond `contents: read`, and Dependabot covers npm, Actions and the Docker base image |
+| `container-image-hardening.test.ts` | Every `FROM` is pinned by digest with a readable tag, and `.dockerignore` excludes everything `.gitignore` does without dropping a file the Dockerfile copies |
+| `migrator-audit-coverage.test.ts` | The Prisma CLI is a production dependency at the client's version, and the migration image installs production dependencies only, so `npm audit --omit=dev` covers it |
+| `helm-chart-hardening.test.ts` | No API token in pods, a read-only root filesystem with writable `emptyDir` paths, the migration Job's own labels, keys, limits and TTL, the NetworkPolicy template and digest support, and an Ingress that needs TLS |
+| `migration-order.test.ts` | New migrations sort after existing ones, renames, removals, duplicate timestamps and odd names are refused, and the check runs on every pull request |
+| `transport-relaxations.test.ts` | The staging template does not use the CI test mode and passes the preflight and startup check as filled in, no template or guide names a real host, the staging stack pins its images and gives the app its own MinIO user, and Compose files publish on loopback only |
+| `production-check-script.test.ts` | `scripts/check-production-env.mjs` behaviour, including refusing `WEBHOOKS_ALLOW_PRIVATE_TARGETS`, the CI test mode without its flag, published and reused secrets (it scans the templates and workflows for literals missing from `PUBLISHED_SECRET_VALUES`), and the `GOOGLE_MOBILE_CLIENT_IDS` format |
+| `database-tls-rules.test.ts` | The `DATABASE_URL` rules follow what Prisma does: strict TLS accepted, `verify-ca`/`verify-full` and unverified TLS refused, loopback and Unix sockets exempt, repeated parameters refused, and the libpq translation for backups |
+| `reserved-slugs.test.ts` | Every first-level route under `app/` and every `public/` folder is a reserved organisation slug. Add a new top-level route to `lib/reservedSlugs.ts` |
+| `same-origin-guard.test.ts` | Cookie-authenticated JSON route handlers check `Sec-Fetch-Site` and `Origin` against the configured origin, and an inventory fails when a new state-changing route handler has no recorded decision |
+| `proxy-matcher.test.ts`, `proxy-methods.test.ts`, `proxy-action-origin.test.ts`, `proxy-control-characters.test.ts`, `proxy-page-limit.test.ts` | `proxy.ts` runs for every page, answers 405 to other methods, refuses foreign Server Action origins, refuses control characters, and applies the page-render limits |
 
 `docs/TESTING.md` lists what every unit, integration and e2e suite covers.
 
+## Regression tests from the December 2026 audit
+
+The security and reliability fixes merged in December (pull requests #110 to #119, #127, #128 and #130) each came with tests that reproduce the problem. They are ordinary suites in the layers above. Integration files are in `tests/integration/`, unit files in `tests/unit/`.
+
+| Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) |
+| --- | --- | --- |
+| Sign-up, sign-in and sessions | `signup-enumeration`, `email-verification-password`, `google-authoritative-link`, `google-link-session`, `signin-limit-per-client`, `password-reset-confirm-limit`, `session-hygiene` | `web-session`, `known-device`, `sign-in-rate-limit`, `email-verification-action`, `mobile-google-availability` |
+| Second factor, mobile tokens and instance secrets | `mfa-attempt-lockout`, `mfa-key-derivation`, `recovery-code-audit`, `mobile-refresh-reuse`, `smtp-secret-rebind`, `super-admin-posture` | `mfa-lockout`, `mfa-lockout-notice`, `super-admin-posture` |
+| Request layer and client address | | `client-ip`, `proxy-matcher`, `proxy-methods`, `proxy-action-origin`, `proxy-control-characters`, `proxy-page-limit`, `reserved-slugs`, `bounded-body`, `same-origin-guard`, `ticket-stream-registry` |
+| Registration | `rsvp-registration-integrity`, `rsvp-hidden-event`, `discover-popularity`, `group-pass-waitlist-order` | `mailbox-key`, `group-pass-action-limits` |
+| Door check-in and passes | `check-in-station-hardening`, `group-booking-door-locks`, `group-booking-concurrency`, `group-pass-main-entry-race`, `offline-sync-cost` | |
+| Organisations, dashboards and invitations | `access-after-removal`, `member-invite-cleanup`, `collaborator-stale-invites`, `org-invite-token-hash`, `dashboard-member-scope`, `dashboard-member-guest-data`, `audit-transactions`, `account-export-bookings` | `dashboard-attendee-scope`, `invite-acceptance-action`, `event-dashboard-active-tab` |
+| Hackathons and series | `judging-conflict-guest-email`, `hackathon-entrant-lock`, `judging-audit`, `team-changes-after-event`, `series-schedule` | `recurrence-timezone` |
+| Email, webhooks and alerts | `outbox-fairness`, `webhook-fairness`, `broadcast-idempotency` | `email-attendee-names` |
+| Feedback, uploads and images | `feedback-audience`, `feedback-certificates`, `upload-cleanup`, `clear-invalid-upload-urls` | `upload-url`, `upload-cleanup`, `image-work`, `share-card-render`, `event-website-stored-links` |
+| Configuration and supply chain | | `database-tls-rules`, `transport-relaxations`, `db-backup-hardening`, `ci-workflow-hardening`, `container-image-hardening`, `helm-chart-hardening`, `migrator-audit-coverage`, `migration-order` |
+
+Some of these read source files rather than run code (the workflow, Dockerfile, chart, migration-order and slug tests), so they are listed as guard tests above too. Treat a failure the same way: fix the change, not the test.
+
+## Flaky tests
+
+- `tests/integration/daily-check-in-mobile.db.test.ts` used to fail at certain hours of the day. Pull request #127 anchored it on UTC days, so it passes at any hour.
+- If a suite fails once and passes on a re-run, re-run it on its own before investigating, and treat a repeatable failure as real.
+- In CI, Playwright retries a failed spec twice (`retries: 2`), and integration files never run in parallel (`fileParallelism: false`), which keeps shared-database suites apart.
+
 ## What CI runs
 
-Two workflows run on every pull request and on pushes to `main`. Both use Node 20.
+Two workflows run on every pull request and on pushes to `main`. Both use Node 22, pin every action to a commit SHA, and cancel superseded pull-request runs.
 
 | Workflow | Job | Steps |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | `quality` | `npm ci`, `npx prisma validate`, `npm run lint`, `npx next typegen && npx tsc --noEmit`, `npm run test:unit`, `npm run build`, `npm audit --omit=dev --audit-level=high` |
+| `.github/workflows/ci.yml` | `quality` | `npm ci`, the migration-order check (pull requests only), `npx prisma validate`, `npm run lint`, `npx next typegen && npx tsc --noEmit`, `npm run test:unit`, `npm run build`, `npm audit --omit=dev --audit-level=high` |
 | `.github/workflows/ci.yml` | `migration-integrity` | Postgres 16 service, then `npm run db:deploy`, `npm run db:verify` |
-| `.github/workflows/quality.yml` (Quality gate) | `verify` | Postgres 16 and Redis 7 services, then `npm audit --omit=dev`, `db:deploy`, `db:verify`, a drift check (`prisma migrate diff ... --exit-code`), lint, typecheck, unit, coverage, integration, `production:check`, build, `docker build`, a standalone-container smoke test (`/api/health` and `require('sharp')`), then `test:e2e:production` |
+| `.github/workflows/quality.yml` (Quality gate) | `verify` | Postgres 16 and Redis 7 services, then `npm audit --omit=dev`, `db:deploy`, `db:verify`, a drift check (`prisma migrate diff ... --exit-code`), lint, typecheck, unit, coverage, integration, `production:check -- --allow-insecure-test-mode`, build, `docker build`, a standalone-container smoke test (`/api/health` and `require('sharp')`), a migration-image build and smoke test (no development packages, `prisma migrate status`), then `test:e2e:production` |
 
 `.github/workflows/publish-images.yml` runs only after a successful Quality gate on a push to `main` (see [Deployment](/reference/deployment)).
 
