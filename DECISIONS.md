@@ -4,6 +4,32 @@ Decisions made while building and maintaining the Yuyu developer wiki, newest fi
 
 ## 2026-12-24
 
+### Re-verify the wiki against Yuyu `0906edfe` after the analytics release
+
+- **Decision:** The wiki moves from Yuyu `21952ef7` to `0906edfe` (server `main` later on 2026-12-24). This adds server PRs #158 to #163, #165 to #170 and #173:
+  - the last-place registration dialog fix (#158)
+  - page visits on speaker and session pages (#159) and on event group pages, with group booking credit (#162)
+  - the changelog follow-ups (#160, #173)
+  - the grouped-event "Invalid input." fix, with Zod jitless in the browser and the hidden-select id (#161)
+  - email reach (#163), group analytics (#165), the registration form funnel (#166), door operations and **Live now** (#167), event analytics insights (#168) and the registration status history (#169)
+  - the organisation analytics workspace (#170)
+
+  #164 (organisation email templates) is still open and is not covered. The non-design pages, the changelog, the roadmap, `SOURCE_COMMIT`, the README and the "About these docs" note were updated on this branch. The design section and the component library were updated separately (#10), against `46fb0b65`; `0906edfe` changed only Yuyu's `CHANGELOG.md` and `README.md`.
+- **One Analytics page, rewritten.** `/features/analytics` now covers all six surfaces (event tab, Feedback summary, series, event group, organisation workspace, Adoption) and the four things recorded for analytics: page visits, registration form use, the status history and broadcast delivery counts. The feature pages (registration, event groups, email, tickets, super admin) carry the parts that belong to their own code, such as the status history reasons per core, delivery counting in the outbox and door analytics, and link back.
+- **The new HTTP routes are documented as web routes, not APIs.** `GET /api/events/:eventId/analytics/live` and `POST /api/form-events` are web-only, like `POST /api/visits`. They are listed on the Analytics page, in the architecture overview and in the security checklist, not under `/api`. The machine and mobile contracts did not change. The mobile page only notes that broadcasts sent from the app are counted and tagged too, while its DTO still carries `recipientCount` only.
+- **The status history is described by behaviour.** The wiki documents what the trigger records, that it never blocks a write, and why its table has no foreign keys (lock order with bookings and promotions). It also gives the grant an operator with a separate runtime role needs. Like Yuyu, it treats the history as a read model, not an audit trail.
+- **Analytics UI stays documented as patterns, not gallery entries** (from the design-system update, #10). The event tab cards, the group section and the organisation workspace are documented in `docs/design/patterns.md`, because there is no shared chart component and the organisation pieces depend on analytics-only code.
+- **The organisation filter bar's native `<select>` is a documented exception** to "no native select" (#10). Its selects and date inputs sit in plain GET forms so the filters work without JavaScript. Yuyu's `docs/DESIGN.md` still says dropdowns never use the browser's picker, so the wiki records the exception the code makes.
+- **`PageVisitsCard` keeps an `organisation` scope, but the organisation workspace no longer uses it** (#10). Organisation analytics shows visits in its own **Page visits** tab (`TrafficCards`), and the card is used on the event tab and the group page. The Analytics page says so.
+- **Roadmap:** nothing on the board shipped. The card "Email reach in the mobile API" was added, the one new item in Yuyu's `docs/FUTURE_PHASES.md`.
+- **Changelog sources:** at `0906edfe` the upstream `CHANGELOG.md` covers the analytics release and #158 and #161, but #163 has no entry of its own (only its migration in the upgrade notes). The wiki's digest takes that bullet from the pull request and `docs/FEATURES.md`, and says so.
+- **Where Yuyu's own docs disagree or drift**, the wiki follows the code:
+  - `docs/TESTING.md` and `docs/production-operations.md` contain merge leftovers: duplicate paragraphs and rows, and an older privacy bullet that still names the switch **Page visits**. The wiki uses the newer text and the switch's real title, **Count page visits and registration form use**.
+  - `docs/FUTURE_PHASES.md` names `broadcastDtoSchema` in `lib/mobile/organiser.ts`, which does not exist; the broadcast schemas are in `lib/mobile/schemas.ts`.
+  - `docs/FEATURES.md` mentions an organisation form-funnel rollup (`loadOrgFormFunnel`). It exists in `lib/formAnalytics/read.ts`, but no page renders it at `0906edfe`, and the wiki says so.
+  - The Analytics tab's **Emails** card adds up the latest 500 broadcasts (`SUMMARY_BROADCASTS`), not literally every one.
+- **Also corrected:** the data model page's model count was out of date before this release, and is now 83.
+
 ### Re-verify the wiki against Yuyu `21952ef7` and document analytics on one page
 
 - **Decision:** The wiki moves from Yuyu `b770fe66` to `21952ef7` (server `main` on 2026-12-24), which adds server PRs #132 to #157: the analytics work (#152 deeper event Analytics tab, #153 organisation analytics, #154 and #157 the super-admin Adoption page, #155 cookieless page visit counting), registering children (#147, #150), event-group short links (#149), the AGPL-3.0-only licence and **Source code** link (#133), mobile contract 1.6.0 with the known-device token (#132), phone numbers from any country (#148), the startup check that exits on a refused configuration (#144), and smaller fixes (#136, #138, #139, #140, #151). The non-design pages, the changelog, the roadmap, `SOURCE_COMMIT`, the README and the "About these docs" note were updated on one branch; the design section and the component library were updated separately (#7) against `d9ad9729`; no component changed between the two commits.
