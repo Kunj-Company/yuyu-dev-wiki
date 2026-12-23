@@ -1,6 +1,6 @@
 # Data model
 
-Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (76 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
+Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (83 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
 
 ## Key files
 
@@ -34,7 +34,7 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (76 models)
 | Feedback | `EventFeedbackForm`, `EventFeedbackField`, `EventFeedbackResponse`, `EventFeedbackAnswer` |
 | Webhooks | `WebhookEndpoint`, `WebhookDelivery` |
 | Operations | `AuditEvent`, `OperationalHeartbeat`, `InstanceSetting`, `Asset`, `SavedView` |
-| Page visits | `EventPageDailyStat`, `EventTrafficSource` (daily totals only; see [Analytics](/features/analytics#page-visits)) |
+| Analytics | `EventPageDailyStat`, `EventTrafficSource`, `EventGroupPageDailyStat`, `EventGroupTrafficSource` (page visits), `EventFormDailyStat`, `EventFormFieldDailyStat` (registration form use), all daily totals only; `RsvpStatusChange` (registration status history, written by a trigger). See [Analytics](/features/analytics) |
 
 ### Core entities
 
@@ -128,6 +128,11 @@ CHECK constraints (migration in brackets):
 | `RSVP_guardian_child_key`, `RSVP_child_guardian_recorded` | Only a `child:` registration points at a parent's, never at itself; every `child:` registration has the parent's email and the consent time and version | same |
 | `EventPageDailyStat_counts_non_negative`, `EventTrafficSource_counts_non_negative` | Visit counts never below zero | `20270110000000_page_analytics` |
 | `EventTrafficSource_value_shape` | `source`, `medium` and `campaign` each match `^[a-z0-9._-]{0,64}$`, so stored utm values stay short and plain | same |
+| `EventGroupPageDailyStat_counts_non_negative`, `EventGroupTrafficSource_counts_non_negative`, `EventGroupTrafficSource_value_shape` | The same rules for event group pages | `20270111000000_event_group_page_analytics` |
+| `RsvpStatusChange_one_target`, `RsvpStatusChange_changed`, `RsvpStatusChange_known_reason` | Exactly one of `eventId`, `eventInstanceId`; `fromStatus` differs from `toStatus`; `reason` is one of a fixed list (`register`, `guest-cancel`, `attendance-decline`, `pass-cancel`, `organiser-remove`, `restore`, `approve`, `decline`, `promote`, `reaccept`, `auto-promote`, `team`, `walk-in`, `walk-in-undo`, `crew`, `unknown`) | `20270113000000_rsvp_status_changes` |
+| `EventBroadcast_delivery_counts_shape` | `deliveredCount`, `failedCount` and `skippedCount` all null (sent before counting began) or all set, none negative. Added `NOT VALID`, then validated | `20270113000100_broadcast_delivery_counts` |
+| `EventFormDailyStat_counts_non_negative`, `EventFormFieldDailyStat_counts_non_negative` | Form counts never below zero | `20270113000200_form_analytics` |
+| `EventFormFieldDailyStat_key_shape` | `fieldKey` is a question key (`[A-Za-z0-9_]{1,64}`) or `@` and a built-in code (`@[A-Za-z]{1,24}`, such as `@email` or `@other`) | same |
 
 Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 
@@ -140,6 +145,13 @@ Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 Prisma-declared unique keys that carry a rule: `RsvpDayCheckIn (rsvpId, day)` (one check-in per person per day), `RSVP (eventId, passId)` (one registration per pass and event), `PassBooking (eventGroupId, contactEmail)`, `EventGroup.shortCode`, `EventBroadcast (eventId, createdByUserId, idempotencyKey)` (a repeated broadcast submission is not sent twice) and `OrganisationInvite.tokenHash`.
 
 Triggers: `write_security_audit_fallback()` (`20260827020000_database_audit_fallback`, made `AFTER` row triggers in `20260827021000_fix_audit_trigger_timing`, with cascade and API-client fixes through `20260827042000_fix_api_audit_delete_cascade`) writes a PII-free `AuditEvent` with action `DB_<TABLE>_<OP>` and metadata `{"source":"database-trigger"}` for every insert, update and delete on `Organisation`, `Membership`, `Event`, `EventSeries`, `OrganisationInvite`, `EventInvite`, `SeriesInvite` and `RSVP`. `20260829180000_production_readiness_integrity` extends it to `EventCollaborator` and `EventCollaboratorInvite`. This catches changes that bypass the application, such as manual SQL. Application code still writes the descriptive audit events. The tables added since (event groups, passes, per-day check-ins, refresh-token history) have no trigger; `npm run db:verify` checks they exist.
+
+`20270113000000_rsvp_status_changes` adds a second kind of trigger, a read model rather than an audit:
+
+- `rsvp_status_history` (`AFTER INSERT OR DELETE OR UPDATE OF "status" ON "RSVP"`, function `record_rsvp_status_change`) writes one `RsvpStatusChange` row per creation, real status change and deletion of a registration, whatever code path made it, including raw SQL. The row holds only the opaque registration and event or occurrence ids, the two statuses (`fromStatus` null on creation, `toStatus` null on deletion), the `isCrew` and `isWalkIn` flags, a microsecond `occurredAt` and a `reason`. The reason is read from the transaction-local setting `yuyu.rsvp_change_reason`, which the mutation cores set with `setRsvpChangeReason(tx, reason)` or `withRsvpChangeReason` (`lib/rsvpStatusHistory.ts`); a missing or unknown value is stored as `unknown`.
+- It never blocks a registration write. An `UPDATE` that leaves the status alone records nothing, a `DELETE` whose event or occurrence is already gone (a cascade) records nothing, and the insert runs in an exception block that only logs a `WARNING` with the SQLSTATE.
+- **No foreign keys, on purpose.** A foreign-key check would take `FOR KEY SHARE` on the `Event` row, so a decline (which does not lock the event first) could wait behind, or deadlock with, a booking or promotion holding `Event FOR UPDATE`. Retention is done by the cleanup triggers `rsvp_status_history_cleanup_event` (on `Event`) and `rsvp_status_history_cleanup_instance` (on `EventInstance`), function `delete_rsvp_status_history`, which delete an event's or occurrence's history after the row goes.
+- There is no backfill: history starts at the upgrade. See [Analytics](/features/analytics).
 
 ### Migrations after the 2026-10-27 release
 
@@ -166,10 +178,16 @@ All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md
 | `20270104000000_parent_child_registration` | `Event.allowChildren` and `EventGroup.allowChildren` (default false), `maxChildrenPerRegistration` on both (default 3), `Pass.age`, `Pass.isChild`, `RSVP.guardianRsvpId` (with index) and the `RSVP.guardian*` consent columns |
 | `20270105000000_event_group_short_code` | Nullable `EventGroup.shortCode` and its unique index |
 | `20270110000000_page_analytics` | `EventPageDailyStat`, `EventTrafficSource` (both cascade from `Event`), `InstanceSetting.pageAnalyticsEnabled` (default true). No enum values, so an image-only rollback is safe |
+| `20270111000000_event_group_page_analytics` | `EventGroupPageDailyStat`, `EventGroupTrafficSource` (both cascade from `EventGroup`). No new columns |
+| `20270113000000_rsvp_status_changes` | `RsvpStatusChange` (indexes on `(eventId, occurredAt)` and `(eventInstanceId, occurredAt)`, no foreign keys), the `rsvp_status_history` trigger on `RSVP` and the two cleanup triggers. No backfill |
+| `20270113000100_broadcast_delivery_counts` | Nullable `EventBroadcast.deliveredCount`, `failedCount`, `skippedCount` and their CHECK. Older broadcasts stay null ("Delivery not tracked") |
+| `20270113000200_form_analytics` | `EventFormDailyStat`, `EventFormFieldDailyStat` (both cascade from `Event`). The switch is the existing `InstanceSetting.pageAnalyticsEnabled` |
+| `20270113000300_org_analytics_indexes` | Indexes `Event (organisationId, startDateTime)`, `RSVP (eventInstanceId, createdAt)` and `EventFeedbackResponse (formId, submittedAt)`, all `CREATE INDEX IF NOT EXISTS` |
+| `20270113000400_org_analytics_people_index` | Index `RSVP (attendeeKey, eventId)`, for new and returning people in organisation analytics |
 
 ## Conventions
 
-- **Ids** are `String @id @default(cuid())` on almost every model. Exceptions use natural keys: composite ids such as `ApiClientScope (apiClientId, scope)` and `EventSessionSpeaker (eventSessionId, speakerId)`, `EventCrewJoinLink.eventId`, `OperationalHeartbeat.key`, and the page visit tables `EventPageDailyStat (eventId, day)` and `EventTrafficSource (eventId, day, source, medium, campaign)`. `InstanceSetting` has a plain `id String @id` with no cuid default. `RSVP.checkInToken` uses `cuid(2)`.
+- **Ids** are `String @id @default(cuid())` on almost every model. Exceptions use natural keys: composite ids such as `ApiClientScope (apiClientId, scope)` and `EventSessionSpeaker (eventSessionId, speakerId)`, `EventCrewJoinLink.eventId`, `OperationalHeartbeat.key`, the page visit tables `EventPageDailyStat (eventId, day)`, `EventTrafficSource (eventId, day, source, medium, campaign)` and their group versions keyed by `groupId`, and the form tables `EventFormDailyStat (eventId, day)` and `EventFormFieldDailyStat (eventId, day, fieldKey)`. `InstanceSetting` has a plain `id String @id` with no cuid default. `RsvpStatusChange.id` is a UUID set by its trigger (`gen_random_uuid()`). `RSVP.checkInToken` uses `cuid(2)`.
 - **Timestamps** are `createdAt DateTime @default(now())`, plus `updatedAt @updatedAt` where edits matter. Prisma stores `DateTime` as `timestamp(3)` holding UTC wall-clock time.
 - **Raw SQL timestamps go through `lib/sqlTimestamp.ts`.** A JS `Date` bound into `$queryRaw` is sent as `timestamptz` and shifted by the session `TimeZone`. Use `sqlUtcTimestamp(date)` and `SQL_UTC_NOW` instead (used in `lib/core/attendanceCheck.ts`, `lib/core/judging.ts`, `lib/webhooks/delivery.ts`). `tests/integration/raw-sql-timezone.db.test.ts` covers it.
 - **Secrets are stored as digests or ciphertext only.** Examples include `Team.manageTokenHash`, `AttendanceCheck.tokenHash`, `PassBooking.manageTokenHash`, `OrganisationInvite.tokenHash`, `Session.sessionToken` and `MobileSession` token hashes (SHA-256), `MobileRefreshTokenHistory.tokenHash`, `User.mfaSecretEncrypted` (AES-256-GCM under an HKDF subkey) and `User.recoveryCodeHashes` (HMAC). Ticket tokens (`RSVP.checkInToken`) and pass `scanCode`/`viewToken` are bearer values stored as is, like before; the offline roster carries only their hashes. Some field comments (for example on `User.mfaSecretEncrypted`) say "never expose or log".

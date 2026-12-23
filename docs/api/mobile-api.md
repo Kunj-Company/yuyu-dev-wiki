@@ -294,6 +294,8 @@ A valid event-group pass that has no registration at this event answers `NOT_REG
 
 `POST …/broadcasts` accepts an optional `Idempotency-Key` header: 8 to 100 characters of `A-Z`, `a-z`, `0-9`, `-` and `_`. Make a new key for each message the organiser sends and reuse it when retrying that send. A retry with the same key and message returns `201` with the broadcast already queued (the same `broadcastId`) instead of emailing the audience again. The same key with a different message is `409 CONFLICT`, and a malformed key is `400 INVALID_REQUEST`. Without the header every request queues a new broadcast. A key belongs to one event and one sender (unique on `eventId`, `createdByUserId` and `idempotencyKey`, migration `20270103000600_broadcast_idempotency`). A matching replay is answered before the `broadcast` rate limit, so a retry is not charged against the 10 sends an hour.
 
+A broadcast sent from the app goes through the same core as the web (`sendEventBroadcastForUser`), so it also gets per-broadcast delivery counts and campaign tags on its event page and programme links (see [Email and broadcasts](/features/email-and-broadcasts)). The contract is unchanged: the broadcast DTOs in `lib/mobile/schemas.ts` carry `recipientCount` only, and delivery counts and email reach are not in the mobile API (Yuyu's `docs/FUTURE_PHASES.md` lists them).
+
 ## Errors
 
 From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:

@@ -108,7 +108,17 @@ Every per-address limit reads the client address through `lib/clientIp.ts`. With
 
 Public JSON route handlers read their body through `lib/boundedBody.ts` and refuse a declared or streamed body over the route's limit with `413` before rate limiting and session work (`POST /api/rsvp` 256 KiB, `/api/check-in/station` 16 KiB, `/api/feedback` 128 KiB, and the mobile API's JSON reader). Route handlers that a browser cookie can authorise (`/api/rsvp`, `/api/check-in/station`, `/api/feedback`, `/api/feedback/certificate/claim`) also call `refuseCrossSiteJsonMutation` from `lib/sameOriginGuard.ts`: a present `Sec-Fetch-Site` other than `same-origin`, or an `Origin` other than the configured public origin, is refused, and the body must be `application/json` (`415`). Native clients that send no `Origin` are unaffected.
 
-`/api/client-errors` (browser crash reports) works differently: it answers every refusal with an empty `204`, so the endpoint never says why. It requires `isSameOriginMutation` plus its own same-page check, refuses a declared `Content-Length` over 4 KiB before its `clientError` rate limit, and reads the body with `readBoundedText` (stopping at 4 KiB) after it. `POST /api/visits` (the cookieless page visit beacon) follows the same pattern with a 2 KiB cap and its `pageView` rate limit (120 a minute per address), and also answers every request, counted or not, with the same empty `204` (see [Analytics](/features/analytics#receiving-a-view)). An inventory test in `tests/unit/same-origin-guard.test.ts` fails when a new state-changing route handler has no recorded decision.
+`/api/client-errors` (browser crash reports) works differently: it answers every refusal with an empty `204`, so the endpoint never says why. It requires `isSameOriginMutation` plus its own same-page check, refuses a declared `Content-Length` over 4 KiB before its `clientError` rate limit, and reads the body with `readBoundedText` (stopping at 4 KiB) after it. `POST /api/visits` (the cookieless page visit beacon) follows the same pattern with a 2 KiB cap and its `pageView` rate limit (120 a minute per address), and also answers every request, counted or not, with the same empty `204`; its body names exactly one target, an event (`e`) or an event group page (`g`). `POST /api/form-events` (registration form steps, question keys only) does the same with a 1 KiB cap and its `formEvent` rate limit (60 a minute per address). See [Analytics](/features/analytics). An inventory test in `tests/unit/same-origin-guard.test.ts` fails when a new state-changing route handler has no recorded decision.
+
+### Analytics data
+
+Organiser analytics are read models over rows Yuyu already keeps (registrations, check-in history, attendance replies, feedback, broadcasts), scoped to an event, group or organisation the caller has already resolved, and they return counts and times only. Three sources are captured for analytics alone:
+
+- **Page visits**: daily totals per event page and per event group page (`EventPageDailyStat`, `EventTrafficSource`, `EventGroupPageDailyStat`, `EventGroupTrafficSource`), added to Redis by `POST /api/visits`, short-link redirects and new registrations or bookings, then moved into PostgreSQL by the scheduler.
+- **Registration form use**: daily totals per event and per question key (`EventFormDailyStat`, `EventFormFieldDailyStat`), from `POST /api/form-events` and tracked `POST /api/rsvp` requests, flushed the same way.
+- **Registration status history**: `RsvpStatusChange`, written by a database trigger on `RSVP`.
+
+None of them stores a name, email, answer, cookie or client address. See [Analytics](/features/analytics) and [Background jobs](/architecture/background-jobs).
 
 ### Layers
 
@@ -120,7 +130,7 @@ Public JSON route handlers read their body through `lib/boundedBody.ts` and refu
 | Route handlers | `app/api/**/route.ts` | Public JSON endpoints (RSVP, feedback, search), exports, tickets, uploads, machine and mobile APIs, health, scheduler |
 | Mutation cores | `lib/core/*.ts` | Business rules shared by web and mobile: validation, permission, rate limit, transaction, audit, webhook emission |
 | Domain services | `lib/*.ts` | Capacity (`lib/rsvpCapacity.ts`, `lib/rsvpCore.ts`, `lib/eventPlaces.ts`), check-in commit (`lib/checkInMutations.ts`), email, storage, webhooks |
-| Data | `prisma/schema.prisma`, `prisma/migrations/` | Constraints and triggers as the final integrity layer |
+| Data | `prisma/schema.prisma`, `prisma/migrations/` | Constraints and triggers as the final integrity layer; the `rsvp_status_history` trigger records every registration status change for analytics |
 
 The mobile API reuses the cores ([Mutation cores](/architecture/mutation-cores)). The machine API resolves the tenant from the `ApiClient` credential and calls explicit readers that map rows through DTOs ([Machine API](/api/machine-api)).
 
@@ -141,7 +151,7 @@ The mobile API reuses the cores ([Mutation cores](/architecture/mutation-cores))
 - **A verified identity only chooses a bucket.** `lib/rateLimitIdentity.ts` never authorises anything, and every identity bucket sits under the per-address `verifiedIp` ceiling.
 - **Never log paths or bearer values in alerts.** `instrumentation.ts` sends route patterns, and `lib/opsAlerts.ts` redacts text.
 - **No root loading boundary.** Enforced by `tests/unit/dashboard-loading-boundaries.test.ts`.
-- **In-process singletons go on `globalThis`.** Next.js can load a module more than once per process (Server Action and route-handler bundles). Examples under `Symbol.for(...)` keys: the ticket check-in emitter, the ticket stream registry, the ops-alert state, the local send budget, the pooled email transport scope, the image-work slots, the orphan-upload sweep state, the branding, hosting-credit and legal-page caches, and the pending webhook emits. The workers use plain `globalThis.__yuyuOutboxWorker` and `globalThis.__yuyuWebhookPass` properties.
+- **In-process singletons go on `globalThis`.** Next.js can load a module more than once per process (Server Action and route-handler bundles). Examples under `Symbol.for(...)` keys: the ticket check-in emitter, the ticket stream registry, the ops-alert state, the local send budget, the pooled email transport scope, the image-work slots, the orphan-upload sweep state, the branding, hosting-credit and legal-page caches, the page visit and registration form counter stores, and the pending webhook emits. The workers use plain `globalThis.__yuyuOutboxWorker` and `globalThis.__yuyuWebhookPass` properties.
 
 ## Making changes
 
