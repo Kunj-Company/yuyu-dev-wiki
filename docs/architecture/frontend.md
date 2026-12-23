@@ -6,13 +6,14 @@ Yuyu's UI is React 19 on the Next.js 16 App Router. Pages are Server Components 
 
 | Path | Role |
 | --- | --- |
-| `app/layout.tsx` | Root layout: fonts, `await connection()` (CSP nonce), colour-mode cookie, `Providers`, `ChromeSwitch` |
+| `app/layout.tsx` | Root layout: fonts, `await connection()` (CSP nonce), colour-mode cookie, instance branding and hosting credit, `Providers`, `ChromeSwitch` |
 | `app/styles/tokens.css` | Every design token as a `--yy-*` variable, light and dark |
 | `app/globals.css` | Tailwind 4 `@theme inline` mapping tokens to utilities and the type scale |
 | `components/ui/*` | Shared primitives: `Button`, `IconButton`, `Field`, `Input`, `Dropdown`, `Checkbox`, `Switch`, `Tabs`, `Dialog`, `ConfirmDialog`, `Menu`, `Table`, `Chip`, `Card`, `Callout`, `EmptyState`, `DateBlock`, `StatTile` and more |
 | `components/brand/*` | `DotMark`, `DotLockup`, `DotLoader` and the dot-sign patterns |
-| `components/chrome/*` | `AppShell`, `ChromeSwitch`, `SiteHeader`, `SiteFooter`, `EventContextHeader`, `ColorModeToggle` |
+| `components/chrome/*` | `AppShell`, `ChromeSwitch`, `SiteHeader`, `SiteFooter`, `EventContextHeader`, `ColorModeToggle`, `InstanceBranding`, `HostingCredit` |
 | `components/event-dashboard/*` | Event dashboard tabs and panels |
+| `lib/eventDashboard/tabs.ts` | `EVENT_TABS`, `resolveTab`, `activeEventTab`: the `?tab=` value shared by the server page and the tab bar |
 | `components/feedback/ToastProvider.tsx` | `useToast` for mutation feedback |
 | `lib/cn.ts` | `cn(...)` class merging |
 | `lib/theme/accent.ts` | `getAccentTokens`, `accentStyle`: contrast-checked organiser accent colours |
@@ -26,6 +27,7 @@ Yuyu's UI is React 19 on the Next.js 16 App Router. Pages are Server Components 
 
 - Pages and layouts are async Server Components. They call guards (`lib/dashboardGuards.ts`) and loaders (`lib/eventDashboard/*`, `lib/dashboardHome.ts`, and others) and pass plain props down.
 - The event dashboard loads its context once with `loadEventDashboard(orgSlug, eventId)`. That includes the `permissions` capability object, which decides which controls render ([Permissions](/architecture/permissions#capability-object-ui-parity)).
+- **The event dashboard renders only the open tab.** The page (`app/dashboard/[orgSlug]/event/[eventId]/(overview)/page.tsx`) reads `?tab=` with `activeEventTab` and renders that one panel on the server. The client tab bar (`components/event-dashboard/EventDashboardTabs.tsx`) switches tabs by navigating with `router.replace` and shows a skeleton while the server renders the new panel (`useOptimistic` keeps the clicked tab selected). Deep links and `?sub=` work as before, old tab ids (`details`, `registration`, `invites`) map to their new home, and an unknown or hidden `?tab=` opens Overview.
 - Client components call Server Actions directly and handle the `ActionResult`. The pattern from `components/event-dashboard/overview/WaitingForYou.tsx`, simplified (the real component also handles team requests through `approveTeam` and `rejectTeam`):
 
 ```tsx
@@ -45,10 +47,12 @@ It runs inside `useTransition`, with a busy state per row, and the result is rep
 
 `ChromeSwitch` (client) picks the frame from the path:
 
-- Yuyu's own pages (`/about`, `/features`, `/discover`, `/search`, `/help`, `/privacy`, `/terms`, `/join/…`, capability pages such as `/ticket/…`) get `SiteHeader` and `SiteFooter`.
-- `/dashboard`, `/account`, `/super-admin`, `/embed/` and `/login` render their own chrome.
+- Yuyu's own pages (`/about`, `/features`, `/discover`, `/search`, `/help`, `/privacy`, `/terms`, `/join/…`, capability pages such as `/ticket/…` and `/pass/…`) get `SiteHeader` and `SiteFooter`.
+- `/dashboard`, `/account`, `/super-admin`, `/embed/`, `/login` and the printable passes under `/pass/print/` render their own chrome.
 - Auth flows (including `/super-admin-mfa`) get a minimal header.
 - Any path not listed, such as the organiser pages `/:org` and `/:org/:event`, falls through to "own" chrome. The `[orgSlug]` layout renders the organiser-branded header and footer (`chromeFor` in `components/chrome/ChromeSwitch.tsx`).
+
+**Instance branding.** The root layout reads the instance name and logo (`getInstanceBranding`) and the hosting credit (`getHostingCredit`), both cached and never throwing, and hands them to `InstanceBrandingProvider` and `HostingCreditProvider` for the header and footers. With an instance name saved, `generateMetadata` uses it for page titles and the site name. With nothing saved, everything looks as before.
 
 `app/dashboard/layout.tsx` requires a session, loads `getAppShellData(userId)` (`lib/appShell.ts`), reads the `yy-sidebar` cookie (`isSidebarCollapsed`), and renders `AppShell`. The sidebar collapse state is in a cookie so the server renders the right width with no flash. Super-admin uses its own top bar (`components/super-admin/SuperAdminTopBar.tsx`) with no sidebar.
 
@@ -80,13 +84,14 @@ All UI dates go through `lib/format/datetime.ts` (`formatDateBlock`, `formatDayL
 - **Accessible async feedback.** Mutations show pending state and a toast or inline error. Live check-in results use `aria-live`.
 - **Restart-safe animations.** With framer-motion's `useAnimate`, give each effect run its own local `current` flag, clear it in cleanup and check it after every await. Never use a one-shot "started" ref, because React dev mode double-invokes effects.
 - **No root `loading.tsx`**, and dashboard loading screens only below a guard layout ([Architecture overview](/architecture/overview#rendering-model)).
-- **No external scripts, fonts or image hosts.** The CSP is nonce-based with `'strict-dynamic'`.
+- **No external scripts, fonts or image hosts.** The CSP is nonce-based with `'strict-dynamic'`, and `connect-src 'self'` means browser code can only talk to this origin.
 - **Verify CSS changes with a clean build.** A stale `.next/cache` can serve old CSS.
 - **Help articles stay accurate.** When a feature changes, update its MDX. Public articles never name files, fields, environment variables or routes (`content/help/README.md`).
 
 ## Making changes
 
 - **A new dashboard control:** add or reuse a flag in `eventCapabilities`, render the control only when the flag is true, call the Server Action, and handle `ActionResult` with `useToast` and `router.refresh()`. The server check must exist independently.
+- **A new event dashboard tab:** add it to `EVENT_TABS` in `lib/eventDashboard/tabs.ts` and a branch to the page's panel `switch`, so it is rendered only when open, and hide it through the page's hidden-tab list when the event does not use it.
 - **A new primitive:** check `components/ui` and the shared list in `docs/DESIGN.md` §9.3 first. If it is really new, build it on Radix with Tailwind token classes and `cn()`.
 - **A new token:** add the light and dark values to `app/styles/tokens.css`, then map it in `@theme inline` in `app/globals.css`.
 - **A new help article:** add the manifest entry, create the `.mdx` file, then run `npx vitest run tests/unit/help-content.test.ts`. That test checks files, links, anchors and screenshot names.
@@ -99,6 +104,7 @@ All UI dates go through `lib/format/datetime.ts` (`formatDateBlock`, `formatDayL
 | Accent and colour maths | `tests/unit/accent-tokens.test.ts`, `tests/unit/color-space.test.ts` |
 | Formatters | `tests/unit/format-datetime.test.ts`, `tests/unit/intl-formatter-cache.test.ts` |
 | Chrome selection | `tests/unit/chrome-switch.test.ts` |
+| Event dashboard tabs | `tests/unit/event-dashboard-active-tab.test.ts` |
 | Help centre | `tests/unit/help-content.test.ts`, `tests/unit/help-access.test.ts`, `tests/unit/help-screens-guard.test.ts` |
 | Browser flows | `tests/e2e/` (Playwright) |
 

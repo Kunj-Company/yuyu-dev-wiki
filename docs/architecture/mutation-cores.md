@@ -22,7 +22,8 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 
 | Core | Responsibility |
 | --- | --- |
-| `checkin.ts` | Preview, check in and undo by token or RSVP id; offline roster and sync; lookup; recent check-ins |
+| `checkin.ts` | Preview, check in and undo by token or RSVP id; **Check in all** for a booking; fast scan; walk-in preview and admission at the desk; offline roster (hashed codes) and sync; lookup; recent check-ins |
+| `checkInDays.ts` | Per-day check-in setting (`setDailyCheckInForUser`) and the date-change guard `eventDayCheckInGuard` |
 | `checkinLists.ts` | Custom check-in lists: create, update, reorder, check in, undo, lookup, roster |
 | `rsvpLifecycle.ts`, `rsvpAdmin.ts`, `rsvpCancel.ts` | Approve, reject, re-accept, promote; organiser add, edit, remove and undo; attendee cancel |
 | `teams.ts`, `teamOrganiser.ts` | Team registration, leader actions, organiser team moderation; `resolveOrganiserEvent` |
@@ -33,6 +34,12 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 | `eventProgramme.ts` | Programme context and live session delays |
 | `feedbackSettings.ts`, `registrationWindow.ts` | Feedback settings; closing and reopening sign-ups |
 | `savedViews.ts` | Saved list filters |
+| `eventGroups.ts` | Event groups: create, edit, delete, add and remove events, roles, group questions, publish |
+| `groupPasses.ts` | Public group page, booking passes (`bookGroupPasses`), lost-pass and manage-link flows, pass view and print pages |
+| `passScan.ts` | `resolvePassScanCode`: one resolver for pass QR codes at the desk, mobile API, station, lists, offline roster and badges |
+| `passMainEntry.ts`, `mainEntryNote.ts` | "Activities need main entry" under a pass lock; the "Not checked in at main entry today" note |
+| `walkInEntry.ts`, `walkInSettings.ts` | Walk-in preview and admission under the `Event` row lock; entry mode and door-station walk-in switches |
+| `groupPersonalData.ts` | Removing minors' and guardians' details and group answers after a group ends |
 | `accountProfile.ts`, `accountSecurity.ts` | Profile updates; "sign out everywhere" |
 
 ## How it works
@@ -142,7 +149,7 @@ sequenceDiagram
 
 | Concern | Where | In the example |
 | --- | --- | --- |
-| Coarse IP limit | `proxy.ts` | `action` bucket for Server Action POSTs; `global` for `/api/*` |
+| Coarse limit | `proxy.ts` | `action` bucket per address for Server Action POSTs (`actionVerified` per signed-in user); `global` or `globalVerified` for `/api/*`, with mobile requests keyed by their access token |
 | Authentication | Caller | Action: `auth()` from `lib/auth.ts`. Mobile: `requireMobileUser` in `authedMobileRoute`. The core refuses a `null` actor |
 | Per-operation rate limit | Core | `isActionRateLimited("rsvp", userId)` keys on the client IP (from `headers()`) and a SHA-256 fingerprint of the subject, so it works in both actions and route handlers. Mobile adds `mobileApi` per user |
 | Input validation | Core | `rsvpTransitionSchema.safeParse(input)`; failures return `fieldErrors`. Mobile routes also parse their own JSON body with a strict schema (`parseJsonBody`) |
@@ -156,8 +163,9 @@ sequenceDiagram
 
 ### Two core styles
 
-- **`…ForUser(actorUserId, input, options?)` cores** (check-in, RSVP, broadcasts, attendance confirmation, check-in lists, registration window, feedback settings) do everything above. Their Server Actions are one-liners. Options carry surface-specific facts, for example `CheckInCoreOptions = { source?: "online" | "mobile-scan" | "mobile-manual" }`, which the mobile check-in route passes as `{ source: "mobile-scan" }`.
-- **Context cores** (`crew.ts`, `judging.ts`, `judgingOps.ts`, parts of `teams.ts`) take an already-resolved context such as `OrganiserCrewContext` or `JudgingOrganiserContext`. The caller authenticates, rate limits and resolves it first with `resolveOrganiserEvent` (`lib/core/teams.ts`), `resolveJudgingOrganiser` or `resolveJudgeContext` (`lib/judgingAccess.ts`), and returns `null` when access is missing. In `app/actions/crew.ts` the action's `gate()` does that, then audits and revalidates around the core. The judging core writes its audit events inside its own transactions.
+- **`…ForUser(actorUserId, input, options?)` cores** (check-in, RSVP, broadcasts, attendance confirmation, check-in lists, registration window, feedback settings, per-day check-in, walk-in settings) do everything above. Their Server Actions are one-liners. Options carry surface-specific facts, for example `CheckInCoreOptions = { source?: "online" | "mobile-scan" | "mobile-manual" }`, which the mobile check-in route passes as `{ source: "mobile-scan" }`.
+- **Context cores** (`crew.ts`, `judging.ts`, `judgingOps.ts`, parts of `teams.ts`, `eventGroups.ts`, `groupPersonalData.ts`) take an already-resolved context such as `OrganiserCrewContext`, `JudgingOrganiserContext` or `OrganiserGroupContext` (`{ organisationId, actorUserId }`). The caller authenticates, rate limits and resolves it first with `resolveOrganiserEvent` (`lib/core/teams.ts`), `resolveJudgingOrganiser` or `resolveJudgeContext` (`lib/judgingAccess.ts`), or, for event groups, the `gate()` in `app/actions/event-groups.ts` (`canManageEvents`), and returns `null` or an error when access is missing. In `app/actions/crew.ts` the action's `gate()` does that, then audits and revalidates around the core. The judging core writes its audit events inside its own transactions. Event-group cores return `GroupResult`, whose `fieldErrors` hold one message per field.
+- **Public cores** take no actor, because the person is not signed in: `bookGroupPasses(input, { userId, … })` and the manage-link functions in `groupPasses.ts` authenticate by the manage token (stored hashed) and apply the sign-up limits in the action. **Domain helpers** such as `admitWalkIn(eventId, code, actor, opts)` and `resolvePassScanCode(event, code)` take an already-resolved event; `checkin.ts` and the door station call them after their own permission checks.
 
 ### The `ActionResult` contract
 
@@ -174,7 +182,7 @@ export type ActionResult<T = void> =
     };
 ```
 
-(Doc comments trimmed.) `error` is UI-safe text. Never put internal details, ids from other tenants or stack traces in it. `code` is for API clients; the web shows only `error`.
+(Doc comments trimmed.) `error` is UI-safe text. Never put internal details, ids from other tenants or stack traces in it. `code` is for API clients; the web shows only `error`. Current values are `TEAM_REQUIRED`, `PASS_REQUIRED` (a grouped event refusing a registration made outside its group), `TEAM_MEMBER`, `TEAM_INCOMPLETE`, `CAPACITY_FULL`, `JUDGING_CLOSED`, `INCOMPLETE_SCORES`, `NOT_VISIBLE` and `NOT_REGISTERED` (a valid pass scanned at an event of its group it is not registered for).
 
 ::: warning Error wording is part of the mobile contract
 `classifyActionError` in `lib/mobile/http.ts` derives the mobile error code from `needsForce`, a pass-through `code`, `fieldErrors`, and then **regular expressions on the `error` text**. For example, "You must be signed in" maps to `UNAUTHENTICATED`, "Too many…" to `RATE_LIMITED`, "…not found." to `NOT_FOUND` and "…permission…" to `FORBIDDEN`. Anything unmatched becomes `CONFLICT`. Keep to these phrasings when you write or reword a core's errors, or set `code` explicitly.
@@ -187,7 +195,9 @@ export type ActionResult<T = void> =
 - **Resolve the tenant server-side, then re-read every row inside it.** Take an organisation slug, look it up, and query ids with `organisationId`/`eventId` predicates. An id from another organisation must look like "not found".
 - **Side effects after commit.** Realtime publishes and `emitWebhookEvent` run after the transaction commits and never throw (`lib/checkInMutations.ts`, `lib/rsvpCapacity.ts`). Email is enqueued inside the transaction as an outbox row.
 - **Guard state transitions with conditional writes.** Use `updateMany` with the expected current status (`expectedStatuses`, `checkedInAt: null`) and treat a count of 0 as "changed by someone else".
-- **Lock order for capacity.** Every capacity-changing path takes `SELECT … FOR UPDATE` on the `Event` (or series and instance) row before counting. See the "Team registration and capacity units" section of `docs/ARCHITECTURE.md`.
+- **Lock order for capacity.** Every capacity-changing path takes `SELECT … FOR UPDATE` on the `Event` (or series and instance) row before counting. Group bookings lock all their events `FOR NO KEY UPDATE` in id order, check-in reads the event `FOR KEY SHARE`, so a door scan never waits for a booking, and walk-in admission and undo take the `Event` row `FOR UPDATE`. Shared place counting and waitlist promotion live in `lib/eventPlaces.ts`, and sign-ups and group bookings (`lib/rsvpCore.ts`, `lib/core/groupPasses.ts`) answer `REGISTRATION_BUSY_MESSAGE` ("Registration is busy right now. Nothing was saved, …", `lib/transactionBusy.ts`) when their transaction cannot get its locks in time. See the "Team registration and capacity units" section of `docs/ARCHITECTURE.md` and [EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md).
+- **One registration per person per event.** Before creating a registration, sign-ups, a team leader's add, crew sign-ups and an organiser's manual add call `findPersonRegistrationTx` (`lib/rsvpCore.ts`) inside the transaction that holds the `Event` (or series-date) row lock. It matches the person by account or by email, in any letter case, so a duplicate under the other key is refused ("You have already RSVP'd for this event."). Pass registrations are exempt, because one booking contact registers several people. Existing duplicates are not merged.
+- **Grouped events take registrations only through their group.** A registration made outside the group (public form, `POST /api/rsvp`, embed, mobile API, manual add, Undo restore) is refused under the `Event` row lock with `code: "PASS_REQUIRED"`.
 - **Audit metadata stays PII-free.** No emails, answers, tokens or passwords (`lib/audit.ts` doc comment).
 - **Cores are `server-only`.** Never import one into a client component. Pure helpers that clients need live outside `lib/core/`, for example `lib/attendanceCheck.ts`.
 
@@ -210,6 +220,7 @@ The full walkthrough is in [Add a Server Action](/guides/add-a-server-action).
 | Layer | Examples |
 | --- | --- |
 | Core logic against PostgreSQL | `tests/integration/rsvp-lifecycle.db.test.ts`, `check-in.db.test.ts`, `teams.db.test.ts`, `judging-core.db.test.ts`, `crew.db.test.ts` |
+| Event groups, passes, walk-ins and per-day check-in | `tests/integration/event-groups.db.test.ts`, `group-passes.db.test.ts`, `group-booking-concurrency.db.test.ts`, `group-booking-door-locks.db.test.ts`, `pass-scan.db.test.ts`, `walk-in-entry.db.test.ts`, `capacity-audit.db.test.ts`, `daily-check-in.db.test.ts`, `fast-scan.db.test.ts` |
 | Web and mobile parity | `tests/integration/mobile-api.db.test.ts`, `tests/integration/mobile-teams-judging.db.test.ts` |
 | Mobile contract | `tests/unit/mobile-api-contract.test.ts` (OpenAPI and fixtures against the Zod schemas and routes) |
 | Action wrappers | `tests/unit/broadcast-actions.test.ts`, `tests/unit/submission-actions.test.ts`, `tests/unit/saved-views-actions.test.ts` |

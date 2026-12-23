@@ -1,6 +1,6 @@
 # Data model
 
-Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (about 70 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
+Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (76 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
 
 ## Key files
 
@@ -20,16 +20,17 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (about 70 m
 
 | Area | Models |
 | --- | --- |
-| Identity | `User`, `Account`, `Session`, `VerificationToken`, `MobileSession` |
+| Identity | `User`, `Account`, `Session` (server-side web sessions), `VerificationToken`, `MobileSession`, `MobileRefreshTokenHistory` |
 | Tenancy | `Organisation`, `Membership`, `OrganisationInvite`, `EventCollaborator`, `EventCollaboratorInvite` |
 | Machine access | `ApiClient`, `ApiClientScope`, `ApiCredential` |
 | Events and series | `Event`, `EventInvite`, `EventSeries`, `SeriesInvite`, `EventInstance`, `EventScheduleItem` |
 | Event website | `EventPage`, `EventPageSection`, `EventHighlight`, `EventVenue`, `EventVenueRoom`, `EventScheduleTrack`, `EventSession`, `EventSpeaker`, `EventSessionSpeaker`, `EventSponsor`, `EventFaq`, `EventResource` |
 | Registration | `RSVP`, `EventRegistrationForm`, `EventRegistrationField`, `RsvpAnswer`, `RsvpDeletionUndo` |
+| Event groups and passes | `EventGroup`, `EventGroupField`, `PassBooking`, `Pass`, `PassAnswer` |
 | Teams and crew | `Team`, `TeamSeekerProfile`, `TeamJoinRequest`, `EventCrewMember`, `EventCrewJoinLink` |
 | Hackathon judging | `Submission`, `SubmissionLink`, `JudgingCriterion`, `JudgeAssignment`, `JudgeScore`, `JudgeReview`, `EventAward`, `EventAwardWinner` |
-| Check-in | `CheckInEvent`, `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
-| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage` |
+| Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
+| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn` |
 | Feedback | `EventFeedbackForm`, `EventFeedbackField`, `EventFeedbackResponse`, `EventFeedbackAnswer` |
 | Webhooks | `WebhookEndpoint`, `WebhookDelivery` |
 | Operations | `AuditEvent`, `OperationalHeartbeat`, `InstanceSetting`, `Asset`, `SavedView` |
@@ -53,14 +54,23 @@ erDiagram
   Event ||--o{ Team : has
   Team ||--o{ RSVP : members
   RSVP ||--o{ CheckInEvent : history
+  RSVP ||--o{ RsvpDayCheckIn : "per day"
+  Organisation ||--o{ EventGroup : owns
+  EventGroup ||--o{ Event : groups
+  EventGroup ||--o{ PassBooking : bookings
+  PassBooking ||--o{ Pass : "one per person"
+  Pass ||--o{ RSVP : "one per chosen event"
 ```
 
 How to read it:
 
-- **`Organisation` is the tenant.** `Event`, `EventSeries`, `Asset`, `ApiClient`, `WebhookEndpoint`, `SavedView` and `AuditEvent` carry `organisationId` (nullable on `Asset` and `AuditEvent`). Everything else reaches the tenant through one of those.
+- **`Organisation` is the tenant.** `Event`, `EventSeries`, `EventGroup`, `Asset`, `ApiClient`, `WebhookEndpoint`, `SavedView` and `AuditEvent` carry `organisationId` (nullable on `Asset` and `AuditEvent`). Everything else reaches the tenant through one of those. `OutboxMessage.organisationId` (nullable, no foreign key) only decides whose turn an email takes in the queue ([Background jobs](/architecture/background-jobs)).
 - **`Membership`** is unique on `(userId, organisationId)`, with role `OWNER | ADMIN | MEMBER`.
 - **`EventCollaborator`** targets exactly one event or one series, with `permissions EventPermission[]` (`EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`).
-- **`RSVP`** belongs to exactly one target, either `eventId` (a standalone event) or `eventInstanceId` (one occurrence of a series). It is either a user's (`userId`) or a guest's (`guestEmail`, `guestName`). `attendeeKey` (`user:<id>` or `guest:<normalised email>`) is the dedupe key. `checkInToken` is the ticket bearer value. `checkedInAt` is the current check-in projection, and `CheckInEvent` is its immutable history.
+- **`RSVP`** belongs to exactly one target, either `eventId` (a standalone event) or `eventInstanceId` (one occurrence of a series). It is either a user's (`userId`) or a guest's (`guestEmail`, `guestName`). `attendeeKey` (`user:<id>`, `guest:<normalised email>`, or `pass:<passId>` for a pass registration) is the dedupe key. `checkInToken` is the ticket bearer value. `checkedInAt` is the current check-in projection, and `CheckInEvent` is its immutable history. `isWalkIn` marks a registration created at the door, and `guestSelfSignUp` marks a guest's own public sign-up (used to spread its confirmation email).
+- **Event groups** put one-off events together (`Event.eventGroupId`, with `Event.groupRole` `MAIN_ENTRY` or `ACTIVITY`). A `PassBooking` is one registration on the group page, keyed by the contact's email per group, with a hashed manage token. Each person in it has a `Pass` (`scanCode` and `viewToken`, both unique), and each chosen event is an ordinary `RSVP` with `passId` set, unique per `(eventId, passId)`. `PassAnswer` holds answers to the group's questions (`EventGroupField`, asked per booking or per person). Server docs: [EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md).
+- **Per-day check-in.** On events with `Event.dailyCheckIn`, each operating day (starting at `checkInDayStartMinute` in the event's time zone, 04:00 by default) has its own `RsvpDayCheckIn` row, unique per `(rsvpId, day)`. `CheckInEvent.day` and `CheckInList.eventDay` record the day. `RSVP.checkedInAt` stays the earliest remaining day. Server docs: [DAILY_CHECK_IN.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DAILY_CHECK_IN.md).
+- **Walk-in entry** for grouped events: `Event.entryMode` (`REGISTRATION_ONLY`, `WALK_IN`, `BOTH`), `walkInPlaces` (places held back from online registration, `BOTH` only), and the door-station switches `stationCanAdmitWalkIns` and `stationCanOverrideCapacity`.
 - **`Team`** is a capacity unit on a `TEAM` event. Its `status` mirrors every member RSVP's status.
 - **`EventPage.isPublished`** always mirrors `Event.status = PUBLISHED`. Both are written in one transaction ([Events and websites](/features/events-and-websites)).
 
@@ -76,6 +86,9 @@ How to read it:
 | `WebhookDeliveryStatus` | `PENDING`, `PROCESSING`, `SUCCEEDED`, `FAILED` |
 | `RegistrationMode` | `INDIVIDUAL`, `TEAM` |
 | `SoloPolicy` | `TEAMS_ONLY`, `SOLO_ALLOWED`, `SOLO_WITH_MATCHING` |
+| `EventGroupRole` | `MAIN_ENTRY`, `ACTIVITY` |
+| `GroupQuestionScope` | `BOOKING`, `PERSON` |
+| `EventEntryMode` | `REGISTRATION_ONLY`, `WALK_IN`, `BOTH` |
 
 ### Database-level invariants
 
@@ -102,6 +115,14 @@ CHECK constraints (migration in brackets):
 | `AttendanceCheck_token_hash_shape`, `AttendanceCheck_note_length`, `AttendanceCheck_response_pair` | 64-hex digest; note at most 500 characters; `response` and `respondedAt` set together | `20261028000000_attendance_confirmation` |
 | `CheckInList_*`, `CheckInListRecord_known_source`, `CheckInListEvent_known_*` | Name shape, sort range, allow-lists | `20261023000000_check_in_lists` |
 | `WebhookEndpoint_*`, `WebhookDelivery_*` | URL and description length, bounded event types, lease shape | `20261023010000_org_webhooks` |
+| `EventGroup_max_people_range`, `EventGroup_minor_age_range`, `EventGroup_valid_time_range` | 1–20 people per booking; minor age limit 1–25; end after start | `20261222000000_event_groups` |
+| `Event_group_role_pair` | `eventGroupId` and `groupRole` both set or both null | same |
+| `RSVP_pass_attendee_key`, `RSVP_crew_without_pass` | A pass registration's `attendeeKey` is `pass:<passId>`; a crew RSVP has no pass | `20261223000000_group_passes` |
+| `EventGroup_accent_color_hex` | Accent colour null or `#rrggbb` lower-case | same |
+| `InstanceSetting_email_send_rate_range` | Send rate null or 1–600 a minute | `20261224000000_outbox_rate` |
+| `Event_check_in_day_start_range`, `RsvpDayCheckIn_known_source` | Day start 0–720 minutes; source allow-list (the check-in sources plus `enable-backfill`) | `20261225000000_daily_check_in` |
+| `Event_walk_in_places_range`, `Event_walk_in_places_mode`, `RSVP_walk_in_needs_pass` | Held places null or 1–1,000,000, only with `entryMode = BOTH`; a walk-in has a pass | `20261230000000_walk_in_entry` |
+| `OrganisationInvite_token_hash_shape` | `tokenHash` null or 64 hex characters | `20270103000700_org_invite_token_hash` |
 
 Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 
@@ -111,17 +132,42 @@ Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 | `CheckInList_eventId_active_name_key` | List names unique per event, case-insensitive, among non-archived lists | `20261023000000_check_in_lists` |
 | `TeamJoinRequest_one_pending_per_team_rsvp` | At most one pending request per team and RSVP | `20261024000000_team_registration` |
 
-Triggers: `write_security_audit_fallback()` (`20260827020000_database_audit_fallback`, made `AFTER` row triggers in `20260827021000_fix_audit_trigger_timing`, with cascade and API-client fixes through `20260827042000_fix_api_audit_delete_cascade`) writes a PII-free `AuditEvent` with action `DB_<TABLE>_<OP>` and metadata `{"source":"database-trigger"}` for every insert, update and delete on `Organisation`, `Membership`, `Event`, `EventSeries`, `OrganisationInvite`, `EventInvite`, `SeriesInvite` and `RSVP`. `20260829180000_production_readiness_integrity` extends it to `EventCollaborator` and `EventCollaboratorInvite`. This catches changes that bypass the application, such as manual SQL. Application code still writes the descriptive audit events.
+Prisma-declared unique keys that carry a rule: `RsvpDayCheckIn (rsvpId, day)` (one check-in per person per day), `RSVP (eventId, passId)` (one registration per pass and event), `PassBooking (eventGroupId, contactEmail)`, `EventBroadcast (eventId, createdByUserId, idempotencyKey)` (a repeated broadcast submission is not sent twice) and `OrganisationInvite.tokenHash`.
+
+Triggers: `write_security_audit_fallback()` (`20260827020000_database_audit_fallback`, made `AFTER` row triggers in `20260827021000_fix_audit_trigger_timing`, with cascade and API-client fixes through `20260827042000_fix_api_audit_delete_cascade`) writes a PII-free `AuditEvent` with action `DB_<TABLE>_<OP>` and metadata `{"source":"database-trigger"}` for every insert, update and delete on `Organisation`, `Membership`, `Event`, `EventSeries`, `OrganisationInvite`, `EventInvite`, `SeriesInvite` and `RSVP`. `20260829180000_production_readiness_integrity` extends it to `EventCollaborator` and `EventCollaboratorInvite`. This catches changes that bypass the application, such as manual SQL. Application code still writes the descriptive audit events. The tables added since (event groups, passes, per-day check-ins, refresh-token history) have no trigger; `npm run db:verify` checks they exist.
+
+### Migrations after the 2026-10-27 release
+
+All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PRODUCTION_RELEASE.md#migrations-after-the-2026-10-27-release).
+
+| Migration | Adds |
+| --- | --- |
+| `20261222000000_event_groups` | `EventGroupRole` and `GroupQuestionScope` enums, `EventGroup`, `EventGroupField`, nullable `Event.eventGroupId` and `Event.groupRole` |
+| `20261222010000_hosting_credit` | Five `InstanceSetting.hostingCredit*` columns |
+| `20261223000000_group_passes` | `PassBooking`, `Pass`, `PassAnswer`, nullable `RSVP.passId`, `EventGroup.accentColor` |
+| `20261224000000_outbox_rate` | `InstanceSetting.emailSendRatePerMinute` |
+| `20261225000000_daily_check_in` | `Event.dailyCheckIn`, `Event.checkInDayStartMinute` (default 240), `CheckInEvent.day`, `CheckInList.eventDay`, `RsvpDayCheckIn` |
+| `20261228000000_instance_branding` | `InstanceSetting.instanceName`, `instanceLogoKey`, `instanceHomePath` |
+| `20261229000000_privacy_settings` | `InstanceSetting.privacy*` columns, `EventGroup.personalDataRemovedAt`, `PassBooking.dataRemovedAt` |
+| `20261230000000_walk_in_entry` | `EventEntryMode` enum, `Event.entryMode`, `walkInPlaces`, `stationCanAdmitWalkIns`, `stationCanOverrideCapacity`, `RSVP.isWalkIn` |
+| `20270102000000_legal_pages` | `InstanceSetting.privacyPolicyBody`, `privacyPolicyBodyUpdatedAt`, `termsBody`, `termsUpdatedAt` |
+| `20270103000100_mfa_attempt_lockout` | `User.mfaFailedAttempts` (default 0), `User.mfaLastFailedAt` |
+| `20270103000200_mobile_refresh_token_history` | `MobileRefreshTokenHistory` |
+| `20270103000500_outbox_organisation` | `OutboxMessage.organisationId`, `DeliveryTurn`, `RSVP.guestSelfSignUp`, indexes on `OutboxMessage (status, kind, createdAt)` and `(organisationId)` |
+| `20270103000600_broadcast_idempotency` | `EventBroadcast.idempotencyKey` and its unique index |
+| `20270103000700_org_invite_token_hash` | `OrganisationInvite.tokenHash` (every stored token hashed, the raw column set to a placeholder), `EventCollaborator.updatedAt` |
+| `20270103000800_feedback_certificate_rules` | `EventFeedbackForm.certificateRequiresCheckIn`; `EventFeedbackResponse.certificateToken` no longer has a schema default |
+| `20270103000900_series_schedule_delay_occurrence` | `EventScheduleItem.delayInstanceId`: a series live delay applies to one occurrence |
 
 ## Conventions
 
 - **Ids** are `String @id @default(cuid())` on almost every model. Exceptions use natural keys: composite ids such as `ApiClientScope (apiClientId, scope)` and `EventSessionSpeaker (eventSessionId, speakerId)`, `EventCrewJoinLink.eventId`, and `OperationalHeartbeat.key`. `InstanceSetting` has a plain `id String @id` with no cuid default. `RSVP.checkInToken` uses `cuid(2)`.
 - **Timestamps** are `createdAt DateTime @default(now())`, plus `updatedAt @updatedAt` where edits matter. Prisma stores `DateTime` as `timestamp(3)` holding UTC wall-clock time.
 - **Raw SQL timestamps go through `lib/sqlTimestamp.ts`.** A JS `Date` bound into `$queryRaw` is sent as `timestamptz` and shifted by the session `TimeZone`. Use `sqlUtcTimestamp(date)` and `SQL_UTC_NOW` instead (used in `lib/core/attendanceCheck.ts`, `lib/core/judging.ts`, `lib/webhooks/delivery.ts`). `tests/integration/raw-sql-timezone.db.test.ts` covers it.
-- **Secrets are stored as digests or ciphertext only.** Examples include `Team.manageTokenHash`, `AttendanceCheck.tokenHash`, `MobileSession` token hashes (SHA-256), `User.mfaSecretEncrypted` (AES-256-GCM) and `User.recoveryCodeHashes` (HMAC). Some field comments (for example on `User.mfaSecretEncrypted`) say "never expose or log".
+- **Secrets are stored as digests or ciphertext only.** Examples include `Team.manageTokenHash`, `AttendanceCheck.tokenHash`, `PassBooking.manageTokenHash`, `OrganisationInvite.tokenHash`, `Session.sessionToken` and `MobileSession` token hashes (SHA-256), `MobileRefreshTokenHistory.tokenHash`, `User.mfaSecretEncrypted` (AES-256-GCM under an HKDF subkey) and `User.recoveryCodeHashes` (HMAC). Ticket tokens (`RSVP.checkInToken`) and pass `scanCode`/`viewToken` are bearer values stored as is, like before; the offline roster carries only their hashes. Some field comments (for example on `User.mfaSecretEncrypted`) say "never expose or log".
 - **Event timezone** is an IANA string on `Event.timezone` and `EventSeries.timezone`. Format through `lib/format/*`, never ad hoc.
-- **Row locks for capacity:** `SELECT … FOR UPDATE` on the `Event` row (or `EventSeries` plus `EventInstance`) before counting. See [Mutation cores](/architecture/mutation-cores).
-- **Cascades** come from the schema. For example, deleting an `Event` cascades its RSVPs, while deleting a `User` sets `RSVP.userId` and `CheckInEvent.actorUserId` to null so history survives.
+- **Row locks for capacity:** `SELECT … FOR UPDATE` on the `Event` row (or `EventSeries` plus `EventInstance`) before counting. Group bookings lock their events `FOR NO KEY UPDATE` in id order and door check-in reads `FOR KEY SHARE`, so a scan never waits for a booking. See [Mutation cores](/architecture/mutation-cores).
+- **Cascades** come from the schema. For example, deleting an `Event` cascades its RSVPs and day check-ins, while deleting a `User` sets `RSVP.userId`, `CheckInEvent.actorUserId`, `RsvpDayCheckIn.actorUserId` and `PassBooking.userId` to null so history survives. `Event.eventGroupId` and `RSVP.passId` use `NoAction`: `deleteEventGroup` (`lib/core/eventGroups.ts`) refuses once people have registered for the group's events (crew aside), then detaches the events (clearing `eventGroupId` and `groupRole`) before deleting the group.
 
 ## Invariants
 
