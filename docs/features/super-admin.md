@@ -15,7 +15,7 @@ The super-admin area (`/super-admin`) is the instance operator's console. It is 
 | `lib/buildInfo.ts` | `buildCommit`: the image's build commit from `YUYU_BUILD_SHA` |
 | `lib/instanceSettings.ts` | `InstanceSetting` readers: `getEmailSettings`, `getGoogleSsoSettings`, `isNewUserRegistrationEnabled`, `resolveBackupPosture` |
 | `lib/instanceConfigSecrets.ts` | AES-GCM encryption of instance secrets |
-| `app/actions/instance-settings.ts` | Save settings, account-creation switch, test email, alerts webhook and test, hosting credit, privacy page, page visit counting (`setPageAnalyticsEnabled`) |
+| `app/actions/instance-settings.ts` | Save settings, account-creation switch, test email, alerts webhook and test, hosting credit, privacy page, page visit and registration form counting (`setPageAnalyticsEnabled`) |
 | `app/actions/instance-branding.ts`, `app/actions/legal-pages.ts` | Branding and instance logo; legal page texts |
 | `app/actions/instance.ts` | Maintenance: deliver outbox now, purge expired tokens, retry failed email, record restore verification |
 | `lib/superAdminData.ts`, `lib/superAdminInsights.ts` | Parameterised aggregate queries and pure formatting helpers |
@@ -62,7 +62,7 @@ flowchart TB
 | `/monitoring` | Database health, configuration checks, the build commit, the authenticator warning, per-process API route stats (`withApiMonitoring`) |
 | `/operations` | Backup posture, queue health, retention, maintenance buttons |
 | `/security` | MFA adoption, admins without MFA, unverified accounts, sign-in methods, sensitive audits (`SECURITY_AUDIT_ACTIONS`, now including sign-in account limits, failed and locked second-factor challenges, recovery codes used or replaced, event-group personal data removal, the page visit switch (`PAGE_ANALYTICS_SETTING_UPDATED`) and organisation analytics downloads (`ORG_ANALYTICS_EXPORTED`)), API client lifecycle |
-| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page, page visits |
+| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page, and **Count page visits and registration form use** |
 | `/settings/legal` | Editable privacy policy and terms of use |
 | `/storage` | Database size, largest tables, per-organisation footprint |
 
@@ -86,13 +86,13 @@ The singleton `InstanceSetting` row (`id = "global"`, `INSTANCE_SETTINGS_ID`) ho
 | Hosting credit | `hostingCreditEnabled`, `hostingCreditName`, `hostingCreditUrl`, `hostingCreditDescription`, `hostingCreditShowLogo` | Same page |
 | Privacy page | `privacyOperatorName`, `privacyContactEmail`, `privacyChildrenEnabled`, `privacyChildrenText`, `privacyUpdatedAt` | Same page |
 | Legal pages | `privacyPolicyBody`, `privacyPolicyBodyUpdatedAt`, `termsBody`, `termsUpdatedAt` | Same page |
-| Page visits | `pageAnalyticsEnabled` | Default `true`. Cached for 30 seconds per process; the saving process stops or starts counting at once. See [Analytics](/features/analytics#turning-it-off) |
+| Count page visits and registration form use | `pageAnalyticsEnabled` | Default `true`. One switch for page visits (event and event group pages) and registration form counting. Cached for 30 seconds per process; the saving process stops or starts counting at once. See [Analytics](/features/analytics#turning-counting-off) |
 
 Settings are read from PostgreSQL at send or sign-in time, so they apply on every replica without a restart (branding, the hosting credit and the legal pages are cached for at most a minute per process). Secrets are write-only in the UI and encrypted with AES-256-GCM under a key derived from `MFA_ENCRYPTION_KEY` by HKDF with the label `yuyu-instance-service-settings-v1`. A secret that cannot be decrypted raises `InstanceSecretUnreadableError`.
 
 **A saved secret stays bound to its destination.** A blank password field normally keeps the saved SMTP password, but only while the SMTP service, host, port, TLS setting and username stay the same. Changing any of them requires entering the password again, so a stored password can never be sent to a new server. Likewise, changing the Google client ID requires its secret. The audit event records `smtpServerChanged` and `googleClientIdChanged`.
 
-Every settings action calls `requireSuperAdminMfa` and the `action` rate-limit bucket. Changes are audited: `NEW_USER_REGISTRATION_SETTING_UPDATED`, `INSTANCE_SERVICE_SETTINGS_UPDATED`, `INSTANCE_TEST_EMAIL_SENT`, `OPS_WEBHOOK_SETTINGS_UPDATED`, `OPS_WEBHOOK_TEST_SENT`, and for the settings on the branding page `INSTANCE_BRANDING_UPDATED`, `INSTANCE_LOGO_UPLOADED`, `INSTANCE_LOGO_REMOVED`, `HOSTING_CREDIT_UPDATED`, `HOSTING_CREDIT_RESET`, `PRIVACY_SETTINGS_UPDATED`, `PRIVACY_SETTINGS_RESET`, `LEGAL_PAGE_UPDATED` and `LEGAL_PAGE_RESET`. The page visit switch is audited as `PAGE_ANALYTICS_SETTING_UPDATED` with the new value.
+Every settings action calls `requireSuperAdminMfa` and the `action` rate-limit bucket. Changes are audited: `NEW_USER_REGISTRATION_SETTING_UPDATED`, `INSTANCE_SERVICE_SETTINGS_UPDATED`, `INSTANCE_TEST_EMAIL_SENT`, `OPS_WEBHOOK_SETTINGS_UPDATED`, `OPS_WEBHOOK_TEST_SENT`, and for the settings on the branding page `INSTANCE_BRANDING_UPDATED`, `INSTANCE_LOGO_UPLOADED`, `INSTANCE_LOGO_REMOVED`, `HOSTING_CREDIT_UPDATED`, `HOSTING_CREDIT_RESET`, `PRIVACY_SETTINGS_UPDATED`, `PRIVACY_SETTINGS_RESET`, `LEGAL_PAGE_UPDATED` and `LEGAL_PAGE_RESET`. The page visit and registration form switch is audited as `PAGE_ANALYTICS_SETTING_UPDATED` with the new value.
 
 ### Maintenance actions (`app/actions/instance.ts`)
 
@@ -102,7 +102,7 @@ All run through `runMaintenance`, which requires `requireSuperAdminMfa` and the 
 | --- | --- | --- |
 | `deliverInstanceOutbox` | Runs an outbox delivery pass now, at the configured sending rate | `INSTANCE_OUTBOX_DELIVERED` |
 | `purgeExpiredVerificationTokens` | Deletes expired verification tokens | `EXPIRED_VERIFICATION_TOKENS_PURGED` |
-| `retryFailedOutboxMessages` | Requeues `FAILED` messages created in the last 7 days. Older failures are left for retention, so stale broadcasts are never resent | `FAILED_OUTBOX_MESSAGES_REQUEUED` |
+| `retryFailedOutboxMessages` | Requeues `FAILED` messages created in the last 7 days through `requeueFailedOutboxMessages` (`lib/outbox.ts`). Older failures are left for retention, so stale broadcasts are never resent. In the same statement, each requeued broadcast recipient is taken back out of its broadcast's `failedCount`, so the retry's outcome is counted once (see [Email and broadcasts](/features/email-and-broadcasts)) | `FAILED_OUTBOX_MESSAGES_REQUEUED` |
 | `recordBackupRestoreVerification` | Records a restore drill | `BACKUP_RESTORE_VERIFIED` |
 
 ### Operational alerts (`lib/opsAlerts.ts`)
@@ -137,7 +137,7 @@ Alerting is best effort. It never throws into the request that raised it, and wo
 | --- | --- | --- |
 | `GET /api/health` | Public. Excluded from the proxy rate limit | Liveness with no database or Redis dependency. Returns only `{ ok, time }`: no uptime, version or dependency state |
 | `GET /api/health/db` | `Authorization: Bearer $HEALTHCHECK_SECRET` | Database readiness, plus the `X-Yuyu-Build` header when the build recorded a commit |
-| `POST /api/internal/outbox` | `Authorization: Bearer $CRON_SECRET` | Outbox, webhooks, retention and page visit flush pass |
+| `POST /api/internal/outbox` | `Authorization: Bearer $CRON_SECRET` | Outbox, webhooks, retention, page visit flush and registration form flush pass |
 
 Secrets are checked with `bearerSecretMatches`. A wrong or missing secret gets a plain `404`.
 

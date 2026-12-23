@@ -64,12 +64,14 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 - [ ] Pending migrations are reviewed. Release notes and the changelog are read for lock and overlap warnings ([Operations](/deploy/operations#upgrades-and-rollback))
 - [ ] A backup exists, was verified, and was copied off the host. The running image tag and the backup file name are recorded
 - [ ] Long transactions are ended before migrating (the `pg_stat_activity` query in [Operations](/deploy/operations#locks))
-- [ ] Migrations that lock `RSVP` or `Event` run outside doors-open hours
+- [ ] Migrations that lock `RSVP` or `Event` run outside doors-open hours. For the analytics migrations that means `20270113000000_rsvp_status_changes` (its triggers hold SHARE ROW EXCLUSIVE on `RSVP`, `Event` and `EventInstance` until commit), `20270113000300_org_analytics_indexes` and `20270113000400_org_analytics_people_index` (index builds that block `RSVP` writes)
+- [ ] On a large instance, the four organisation analytics indexes (`Event_organisationId_startDateTime_idx`, `RSVP_eventInstanceId_createdAt_idx`, `EventFeedbackResponse_formId_submittedAt_idx`, `RSVP_attendeeKey_eventId_idx`) were pre-built with `CREATE INDEX CONCURRENTLY` and the same names, so their migrations are no-ops ([Operations](/deploy/operations#migrations-in-order))
 - [ ] The migrator ran once, with a lock timeout on its own `DATABASE_URL` when the release notes call for it
-- [ ] `node scripts/verify-production-schema.mjs` (or `npm run db:verify`) passes, with no unhashed invite-link warning left after the rollout
+- [ ] `node scripts/verify-production-schema.mjs` (or `npm run db:verify`) passes, with no unhashed invite-link warning left after the rollout. It now also requires `RsvpStatusChange` with its CHECKs and three triggers, and the broadcast delivery count columns with their validated CHECK
 - [ ] `node scripts/check-instance-secrets.mjs` passes with the production environment, and prints no super-admin warning
 - [ ] `npm run storage:migrate` was run if legacy database-backed assets remain
 - [ ] The app runs with a least-privileged database role. Migrations use a migration role
+- [ ] With a separate runtime role that gets no default privileges on new tables, it was granted `SELECT, INSERT, DELETE ON "RsvpStatusChange"`, and the logs show no `rsvp_status_history: change not recorded` warning after a registration
 
 ## Staging rehearsal
 
@@ -108,7 +110,7 @@ For a first release, or any release the notes flag as risky ([Staging environmen
 - [ ] The super-admin account has enrolled authenticator MFA. Super-admin access requires a fresh TOTP step-up and is blocked until MFA is enrolled, and the server warns at each start until then
 - [ ] SMTP is saved in Super admin, Settings, the sending rate matches the provider (20 for Gmail and Google Workspace), and an environment SMTP fallback is kept in the secrets store for disaster recovery
 - [ ] Optional: Google sign-in saved in the panel. Optional: alerts webhook saved and tested
-- [ ] Page visit counting (Super admin → Settings → **Page visits**, on by default) is on or off as you intend. It sets no cookie and stores only daily totals, and the built-in privacy policy describes it; turn it off if your privacy policy or the law where you operate needs that ([Analytics](/features/analytics#page-visits))
+- [ ] Page visit and registration form counting (Super admin → Settings → **Count page visits and registration form use**, one switch, on by default) is on or off as you intend. It covers event pages, event group pages and the event registration form, sets no cookie, stores only daily totals and never an answer, and the built-in privacy policy describes it (a saved custom policy is unchanged, so describe it there yourself); turn it off if your privacy policy or the law where you operate needs that ([Analytics](/features/analytics))
 - [ ] High-risk organisers are required to enable authenticator MFA at `/account/security`. Google-based users are covered by your organisation's Google MFA policy
 
 ## Operating controls

@@ -49,7 +49,8 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 3. `registrationRateLimit`: `rsvpIp` (100 a minute per client address, generous because schools and venues share one IP), `rsvpEmail` (10 a minute per mailbox, with `+tags` and Gmail dots ignored by `mailboxKey`), and, for a typed guest email, `rsvpIpDaily` (1,000 a day per address). A 429 carries `Retry-After`. The same limits apply to the mobile RSVP route, the crew link and event-group bookings.
 4. It parses the optional `team` intent with `teamRegistrationIntentSchema` and the optional `children` with `childRegistrationSchema`, and calls the core. `PASS_REQUIRED` is a 409; other refusals are 400.
 5. A success is passed through `publicRsvpResult` and sent with `Cache-Control: no-store`.
-6. **Page visit credit.** The public form also sends `visit`, how the browser tab's visit to the event began (the referring host name and utm values the page beacon kept in `sessionStorage`). When it parses and the request created a new registration for a one-off event, the route calls `recordRegistrationSource` in `after()`, which normalises the source again and adds one registration to it in the page visit counters. It is best effort and never changes the answer; a series date, a malformed value or an already-registered address credits nothing. See [Analytics](/features/analytics#short-link-visits-and-registration-credit).
+6. **Page visit credit.** The public form also sends `visit`, how the browser tab's visit to the event began (the referring host name and utm values the page beacon kept in `sessionStorage`). When it parses and the request created a new registration for a one-off event, the route calls `recordRegistrationSource` in `after()`, which normalises the source again and adds one registration to it in the page visit counters. It is best effort and never changes the answer; a series date, a malformed value or an already-registered address credits nothing. See [Analytics](/features/analytics#short-link-visits-and-sign-up-credit).
+7. **Registration form counts.** The form on a live event page (never an organiser's preview, a team join link or a series date) adds `funnel: true` to its request. The route then counts how the request ended with `recordFormOutcome` in `after()`: sent, registered (and whether from a phone), already registered, or refused as closed, invalid, rate limited or other. The flag changes nothing else and never changes the answer. A rate-limited request is counted only for an event already in the in-process cache. See [Analytics](/features/analytics#registration-form).
 
 A registration is either a signed-in user (`userId`) or a guest (`guestName`, `guestEmail`). `attendeeKey` is `user:<id>`, `guest:<normalised email>`, `pass:<passId>` for event-group passes, or `child:<parentRsvpId>:<n>` for a child registered by a parent. Partial unique indexes on `(eventId, attendeeKey)` and `(eventInstanceId, attendeeKey)` are the final duplicate guard.
 
@@ -182,6 +183,27 @@ It then deletes the RSVP and:
 
 Webhooks (`registration.status_changed` for the promoted RSVP, team webhooks) are emitted after commit.
 
+### Status history
+
+Every creation, status change and deletion of an `RSVP` is recorded in `RsvpStatusChange` by the PostgreSQL trigger `rsvp_status_history` (migration `20270113000000_rsvp_status_changes`). This happens whatever path made the change, so cancellations and automatic promotions are counted even though they delete or `updateMany` rows. Each core names why inside its transaction with `setRsvpChangeReason(tx, reason)` (`lib/rsvpStatusHistory.ts`, transaction-local `set_config`):
+
+| Path | Reason |
+| --- | --- |
+| Sign-up (`reserveRsvp`) and group bookings | `register` |
+| `cancelRsvpForUser` | `guest-cancel`, or `attendance-decline` and `pass-cancel` for the attendance release and booking manage links |
+| Organiser **Remove RSVP** and **Undo** | `organiser-remove`, `restore` |
+| Approve, decline, promote, re-accept (`confirmRsvpWithinCapacity`, `transitionTeamStatus`) | `approve`, `decline`, `promote`, `reaccept` |
+| `promoteWaitlistedTx`, `promoteOldestWaitlistedUnit` | `auto-promote` (through `withRsvpChangeReason`, which restores the caller's reason afterwards) |
+| Other team mutations | `team` |
+| Walk-in admission and its undo | `walk-in`, `walk-in-undo` |
+| Crew additions and conversions | `crew` |
+
+A path that names no reason is still recorded, as `unknown`. The trigger never fails or blocks the registration write, and the table has no foreign keys, so it takes no lock on `Event`. A new path that changes registrations should set a reason. The history feeds the Analytics tab's **Sign-ups, cancellations and the waitlist**; see [Analytics](/features/analytics#registration-status-history).
+
+### The registration dialog
+
+`RegistrationCard` holds the dialog's open state through `useRegistrationDialog` (`components/event/useRegistrationDialog.ts`), which fixes the dialog's variant (register or waitlist) when it opens (#158). A guest's dialog stays open on "Check your email." after saving, and the card then calls `router.refresh()`. Before this fix, when the guest took the last place, the refresh turned their dialog into "Join the waitlist … This event is full" above their confirmation. A new team leader saw the same. Opening the dialog again picks up the event's current state, so a full event still opens as the waitlist.
+
 ### Custom registration forms
 
 `EventRegistrationForm` → `EventRegistrationField` → `RsvpAnswer`. Form edits require owner/admin (`requireOrgRole(organisationSlug, "ADMIN")` in `app/actions/registration-form.ts`), and a grouped event can't gain its own questions. Field types are the `RegistrationFieldType` enum: `TEXT`, `TEXTAREA`, `EMAIL`, `PHONE`, `SELECT`, `MULTI_SELECT`, `RADIO`, `CHECKBOX`, `NUMBER`, `DATE`. Per-field `settings` JSON is validated by `fieldSettingsSchema` (length, number and date limits, max selections, "Other", show-only-if logic). Keys come from `generateFieldKey(label, taken)` and are never shown.
@@ -237,6 +259,7 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 - **Bounded, same-origin bodies.** Public JSON route handlers read through `readBoundedJson` before rate limiting, and cookie route handlers call `refuseCrossSiteJsonMutation` first.
 - **Answers are validated server-side against current fields.** Never trust client-side logic for hidden questions.
 - **Side effects after commit.** Emails go through the outbox inside the transaction; webhooks are emitted after it. Never wait for SMTP on the request path.
+- **Name the reason for status changes.** Call `setRsvpChangeReason` in any new core that creates, moves or deletes registrations, and never let the status history block or fail a write.
 - **Attendance confirmation is never automatic.** Do not add a scheduled send; `tests/integration/attendance-check.db.test.ts` asserts scheduler ticks create nothing.
 
 ## Making changes
@@ -269,6 +292,9 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 | `tests/integration/attendance-check.db.test.ts`, `attendance-check-card.db.test.ts`, `guest-pagination.db.test.ts` | Attendance flow, paging |
 | `tests/unit/child-registration.test.ts`, `family-text.test.ts`, `phone.test.ts` | Children rules and wording, phone numbers from several countries |
 | `tests/integration/parent-child-registration.db.test.ts`, `family-units.db.test.ts` | Registering children: identical guest answers, never split, races, limits and consent; families on the waitlist, in approvals, cancellation and Undo |
+| `tests/unit/rsvp-status-history.test.ts`, `tests/integration/rsvp-status-history.db.test.ts`, `tests/e2e/rsvp-status-history.spec.ts` | The status history trigger: every path's reason, never blocking a write, no foreign-key lock, cascades |
+| `tests/unit/form-analytics.test.ts`, `tests/integration/form-analytics.db.test.ts`, `tests/e2e/form-funnel.spec.ts` | `funnel: true` outcomes, and form bodies never carrying typed text |
+| `tests/unit/registration-dialog.test.ts` | The dialog keeps its variant through a refresh |
 | `tests/e2e/guest-reaccept.spec.ts`, `attendance-confirmation.spec.ts`, `pagination.spec.ts`, `parent-child-registration.spec.ts`, `phone-country-code.spec.ts` | Browser flows |
 
 ```bash

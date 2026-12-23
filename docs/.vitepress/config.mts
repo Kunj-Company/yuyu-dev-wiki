@@ -9,7 +9,7 @@ const REPO = "https://github.com/twilighty-abhi/yuyu";
 const BASE = process.env.VITEPRESS_BASE || "/";
 
 // The Yuyu commit these docs were last verified against. Update it whenever the wiki is re-verified.
-const SOURCE_COMMIT = "21952ef77e22cd9dae7078488d850bb4d2ca830a";
+const SOURCE_COMMIT = "0906edfe28e605a5311add424cdee7a49205577b";
 
 // This wiki's own repository, used for the commit link on the home page. It is fixed on purpose: the remote
 // URL a CI checkout reports can carry credentials, so it is never read from git into a public page.

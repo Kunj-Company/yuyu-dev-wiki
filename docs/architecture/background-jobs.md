@@ -1,6 +1,6 @@
 # Background jobs
 
-Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit counters into PostgreSQL and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
+Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit and registration form counters into PostgreSQL and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
 
 ## Key files
 
@@ -16,7 +16,8 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
-| `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource` |
+| `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
+| `lib/formAnalytics/flush.ts` | `flushFormAnalytics`: registration form counters from Redis into `EventFormDailyStat` and `EventFormFieldDailyStat` |
 | `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
 
@@ -38,8 +39,10 @@ sequenceDiagram
   S->>O: drainOutbox over one pooled SMTP connection
   S->>R: take one send from this minute's allowance per claimed message
   S->>DB: purgeExpiredOperationalData
-  S->>R: flushPageAnalytics takes each pending event-day once
+  S->>R: flushPageAnalytics takes each pending event-day and group-day once
   S->>DB: add page visit counts (never fails the pass)
+  S->>R: flushFormAnalytics takes each pending event-day once
+  S->>DB: add registration form counts (never fails the pass)
   S->>DB: recordOutboxSchedulerSuccess or Failure
   WT->>W: runWebhookPass, up to 25, 5 at a time (never fails the email pass)
 ```
@@ -82,6 +85,8 @@ One organisation's backlog, such as a flood of anonymous sign-ups to one public 
    - Any other failure uses a retry: after `2^attempts` minutes, capped at 60 minutes (8 minutes for `password-reset` and `email-verification`, whose links expire after an hour). A connection reset, timeout or 421 while the message was being sent also ends the pass. So a message that itself breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit.
    - The failure is terminal after 8 attempts or on `PermanentOutboxError`. Terminal capability rows are deleted. `lastError` stores only a normalised error class. An ops alert is raised either way.
 
+**Broadcast delivery counts.** Each organiser broadcast keeps `deliveredCount`, `failedCount` and `skippedCount` on `EventBroadcast` (migration `20270113000100_broadcast_delivery_counts`; null on broadcasts sent before it, which show "Delivery not tracked"). When the worker finishes an `event-broadcast` message, `finishMessage` (`lib/outbox.ts`) runs the claim-checked outbox update or delete and, in the same transaction, adds one to exactly one count, and only if that update or delete changed the row: delivered when it is marked sent, skipped when the recipient left the audience and the message is dropped, failed only on a terminal failure. So a retry, a second replica or a claim lost to stale-claim recovery never counts twice. The super-admin **Retry failed email** calls `requeueFailedOutboxMessages`, which requeues failed messages from the last 7 days and takes each requeued broadcast recipient back out of its broadcast's `failedCount` in the same statement, so the retry's outcome is counted once. While an older release still runs during a rolling update, messages it finishes are not counted. See [Email and broadcasts](/features/email-and-broadcasts).
+
 Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry after a lost acknowledgement is recognisable as the same message. A repeated broadcast submission is caught earlier, at enqueue: `EventBroadcast.idempotencyKey` is unique per event and sender.
 
 ### Webhook delivery
@@ -117,11 +122,21 @@ Retention never deletes business or audit data.
 
 ### Page visit flush
 
-After retention, every pass calls `flushPageAnalytics()` (`lib/pageAnalytics/flush.ts`). It takes up to 200 event-days at a time from the counter store (Redis keys under `yuyu:pa:`, or an in-process map without Redis), up to 2,000 per pass, and upserts each into `EventPageDailyStat` and `EventTrafficSource` in one transaction, only while the event still exists. Taking an event-day removes it from the store, so replicas flushing at the same time add each count exactly once; a failed write puts that event-day back, and the pass takes no further batch. Past 50 sources for one event and day, new ones go to `other`. It never throws, so it never fails the email pass. Counters expire after 3 days, so a scheduler that stops for longer loses only the visits of that time. See [Analytics](/features/analytics#counters-and-the-flush).
+After retention, every pass calls `flushPageAnalytics()` (`lib/pageAnalytics/flush.ts`). It takes up to 200 event-days at a time from the counter store (Redis keys under `yuyu:pa:`, or an in-process map without Redis), up to 2,000 per pass, and upserts each into `EventPageDailyStat` and `EventTrafficSource` in one transaction, only while the event still exists. Taking an event-day removes it from the store, so replicas flushing at the same time add each count exactly once; a failed write puts that event-day back, and the pass takes no further batch. Past 50 sources for one event and day, new ones go to `other`. It never throws, so it never fails the email pass. Counters expire after 3 days, so a scheduler that stops for longer loses only the visits of that time. See [Analytics](/features/analytics).
+
+Event group pages share the pass: their counters live under `yuyu:pa:g:` with their own queue `yuyu:pa:g:dirty`, and the flush writes a group-day into `EventGroupPageDailyStat` and `EventGroupTrafficSource` only while the group exists, with the same source cap. Event keys are unchanged, so an older release that only knows events never takes a group-day.
+
+### Registration form flush
+
+Right after the page visit flush, every pass calls `flushFormAnalytics()` (`lib/formAnalytics/flush.ts`). `POST /api/form-events` and tracked `POST /api/rsvp` requests only add signed counters under `yuyu:fa:` (per event-day, and per question key; an in-process map without Redis; no salt or hash). The flush takes up to 200 event-days at a time, up to 2,000 per pass, and upserts each into `EventFormDailyStat` and `EventFormFieldDailyStat` in one transaction while the event exists, never letting a stored count go below zero (a withdrawn "left without registering" can arrive on a day with nothing to take from). Past 250 question keys for one event and day, the rest go to `@other`. Taking an event-day removes it from the store, so each count is added exactly once; a failed write puts it back. It never throws, and its counters also expire after 3 days.
+
+### Database-side writer: registration status history
+
+One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_history` trigger on `RSVP` (migration `20270113000000_rsvp_status_changes`) records every creation, status change and deletion of a registration in `RsvpStatusChange`, in the same transaction as the write, with the reason the mutation core set through `setRsvpChangeReason` (`lib/rsvpStatusHistory.ts`). It never fails or blocks a registration write, and two cleanup triggers delete an event's or occurrence's history with it. See [Data model](/architecture/data-model) and [Analytics](/features/analytics).
 
 ### External trigger
 
-`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged, pageVisits }` with `private, no-store` (`pageVisits` is `{ eventDays, views, failed }`). A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
+`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged, pageVisits, formFunnel }` with `private, no-store` (`pageVisits` is `{ eventDays, views, failed }`, counting group-days with event-days; `formFunnel` is `{ eventDays, failed }`). A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
 
 ## Invariants
 
@@ -130,10 +145,11 @@ After retention, every pass calls `flushPageAnalytics()` (`lib/pageAnalytics/flu
 - **The send allowance is taken only after a claim succeeds**, and a message handed back for lack of allowance keeps its `attempts`.
 - **Set `organisationId` on organisation mail** so it takes its turn. Account kinds go first regardless.
 - **Capability payloads (tokens, links) are deleted after delivery, expiry or terminal failure.** Add new capability kinds to `containsCapability`.
+- **A broadcast count changes only in the transaction that finishes its message**, and only when the claim-checked change hit the row. `event-broadcast` stays out of `OUTBOX_KINDS_ADDED_AFTER_1_0`, because that requeue does not reverse a count.
 - **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`. Kinds that let someone into an account belong in `ACCOUNT_OUTBOX_KINDS`.**
 - **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_0`** (or its successor). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
 - **Hackathon emails and attendance confirmation are never sent automatically.** The scheduler knows nothing about attendance checks, and an integration test asserts that running it creates none.
-- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery. The page visit flush never fails the pass either.
+- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery. The page visit and registration form flushes never fail the pass either.
 - **Change the send rate through the setting**, not by editing the drain loop. Gmail and Google Workspace refuse logins when mail is sent too fast with one login per message (`docs/DECISIONS.md`, 2026-11-03); the pooled connection is what makes higher rates possible.
 
 ## Making changes
@@ -154,6 +170,9 @@ After retention, every pass calls `flushPageAnalytics()` (`lib/pageAnalytics/flu
 | Internal and health routes | `tests/unit/operations-routes.test.ts` |
 | Webhook queue | `tests/unit/webhooks.test.ts`, `tests/integration/webhooks.db.test.ts` |
 | Broadcast idempotency | `tests/integration/broadcast-idempotency.db.test.ts` |
+| Broadcast delivery counts | `tests/unit/outbox-broadcast-delivery-counts.test.ts`, `tests/integration/broadcast-delivery-counts.db.test.ts` |
+| Page visit and form flushes | `tests/unit/page-analytics.test.ts`, `tests/unit/form-analytics.test.ts`, `tests/integration/page-analytics.db.test.ts`, `tests/integration/group-page-analytics.db.test.ts`, `tests/integration/form-analytics.db.test.ts`, and the Redis store suites `page-analytics-redis.db.test.ts` and `form-analytics-redis.db.test.ts` |
+| Status history trigger | `tests/integration/rsvp-status-history.db.test.ts` |
 | No automatic attendance sends | `tests/integration/attendance-check.db.test.ts` |
 
 ```bash

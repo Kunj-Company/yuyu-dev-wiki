@@ -257,11 +257,41 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 | The log shows `Failed to update prerender cache` | Expected with the read-only root filesystem: a regenerated metadata route could not be cached under `/app/.next/server/app`. The request still succeeds |
 | The app writes to a path that is not writable | Add it to `readOnlyRootFilesystem.writablePaths`, or set `readOnlyRootFilesystem.enabled=false` while investigating |
 
+### The log warns `rsvp_status_history: change not recorded (SQLSTATE 42501)`
+
+- **Cause:** the registration status history trigger (migration `20270113000000_rsvp_status_changes`) runs as the role that writes the registration. When the runtime database role is separate from the migration role and gets no default privileges on new tables, it cannot write `RsvpStatusChange`. Registrations keep working: the trigger only logs the warning and the change goes unrecorded.
+- **Fix:** grant the runtime role `SELECT, INSERT, DELETE ON "RsvpStatusChange"`. History starts from when the grant is in place; there is no backfill. Any other SQLSTATE in the same warning means the insert failed for another reason, and the registration still went through.
+
+### Organisation analytics say "Too much to count for this period", or the CSV answers 503
+
+- **Cause:** every read of an organisation analytics page runs in one REPEATABLE READ snapshot with an 8-second statement timeout. A long period, "Activity in", or a people filter on a large instance can pass it. "Too many people to split for this period" on the Audience tab means new and returning people stopped at 50,000 distinct people.
+- **Fix:** choose a shorter period or fewer filters. On a large instance, check that `20270113000300_org_analytics_indexes` and `20270113000400_org_analytics_people_index` are applied (`npm run db:status`); without `RSVP_attendeeKey_eventId_idx`, new and returning people read every registration of the organisation's events.
+
+### Organisation analytics say "You're moving fast"
+
+- **Cause:** the `orgAnalyticsView` soft limit (120 page loads a minute per user) was reached, so the page skipped its queries.
+- **Fix:** wait a moment and reload. Nothing else is affected.
+
+### A broadcast shows "Delivery not tracked", or fewer delivered than recipients
+
+- **Cause:** delivery counts start with migration `20270113000100_broadcast_delivery_counts`. Broadcasts sent before it have no counts. During a rolling update, messages that the previous release's worker finishes are not counted, so a broadcast sent in the overlap can add up to less than its recipients. Messages still queued show as sending.
+- **Fix:** nothing to repair; the counts are a guide. Finish rolling updates promptly so only the new release delivers.
+
+### Page visits or registration form counts don't appear
+
+- **Check, in order:** Super admin → Settings → **Count page visits and registration form use** is on (the setting is cached for 30 seconds per process); the visitor's browser does not send Do Not Track or Global Privacy Control; you are not testing as an organiser who can edit the event, or as an owner or admin of an event group's organisation (they are never counted); the event (or group) is published with a released website; and the scheduler is running, since counts move from Redis into PostgreSQL only on its one-minute pass (check the heartbeat under Super admin → Operations).
+- **Cause of lost counts:** counters wait in Redis under `yuyu:pa:` (event group pages `yuyu:pa:g:`) and `yuyu:fa:` and expire after 3 days, so a scheduler stopped for longer loses that time's counts. Without `REDIS_URL` each process keeps its own in-process counters.
+
 ### Pages break behind Cloudflare
 
 - **Symptom:** scripts are blocked by the CSP on pages that show email addresses.
 - **Cause:** Cloudflare Email Address Obfuscation injects an unsigned script.
 - **Fix:** disable Email Address Obfuscation for the application hostname. Yuyu also sends `Cache-Control: no-transform` on HTML.
+
+### The browser console reports that the CSP blocks `eval`
+
+- **Cause:** Zod 4 probes `new Function("")` to decide whether to compile its validators, and the strict CSP (no `unsafe-eval`) reports the probe even though Zod catches it.
+- **Fix:** none needed on current `main`: `@/lib/zod` turns Zod's JIT off in the browser (`jitless: true` in `lib/zod/schemas.ts`), so the report no longer appears. Servers have no CSP and keep the JIT. Never add `unsafe-eval` to the CSP to silence it. Covered by `tests/unit/zod-browser-jitless.test.ts`.
 
 ### `npm run db:backup` fails
 

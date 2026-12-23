@@ -21,6 +21,7 @@ Every RSVP carries an opaque `checkInToken` that serves as the attendee's QR tic
 | `components/checkin/fastScan.ts`, `FastScanStatus.tsx` | Fast scan rules and result screen |
 | `lib/checkInListMutations.ts`, `lib/core/checkinLists.ts`, `lib/checkInLists.ts` | Custom lists: `commitListCheckIn`, `commitUndoListCheckIn`, list cores and gate |
 | `lib/idCardPrint.ts` | Badge layout maths, paper presets, templates, merge fields |
+| `lib/eventDashboard/doorOps.ts`, `app/api/events/[eventId]/analytics/live/route.ts` | Door analytics read from check-in history: **How the door ran** and the **Live now** card's route (see [Analytics](/features/analytics#event-analytics-tab)) |
 | `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page) |
 | `app/[orgSlug]/[eventSlug]/check-in/page.tsx` | Public PIN-locked station page |
 | `components/checkin/*` | Desk UI (`EventCheckInClient`, `CheckInQrScanner`, `CheckInListDesk`, `IdCardPrintDialog`, ...) |
@@ -153,6 +154,15 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 
 `lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Designs are stored in the browser per event; the QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
 
+### Door analytics
+
+The event Analytics tab reads check-in history; it never writes it. Two parts come from here:
+
+- **How the door ran** (`loadDoorOps`) counts every `CheckInEvent` of the event in PostgreSQL. It shows check-ins and undos per minute, the busiest minute and the best five minutes, and the source folded into check-in desk, Yuyu app, door station or offline sync. It also counts staff, and adds a row per day on per-day events and per check-in list (from `CheckInListEvent`). `CheckInEvent` has no event id, so the history is reached through the event's registrations. A walk-in whose only check-in was undone is deleted with its registration, so its two history rows fall out of the count.
+- **Live now** polls `GET /api/events/:eventId/analytics/live` every 15 seconds while the tab is visible, from two hours before the start until the end. It shows checked in against going (today's day on per-day events), arrivals in the last 15 minutes and the last hour, and open list progress. The route answers only `canViewAnalytics` viewers and returns counts only. It is limited per user (`analyticsLive`) before any lookup, and gives every refusal the same empty `404`.
+
+Staff names (never emails) appear only to organisation owners and admins. Walk-in admission and the undo that deletes a walk-in name their status-history reason (`walk-in`, `walk-in-undo`) with `setRsvpChangeReason` in the same transaction; see [Registration and RSVP](/features/registration-and-rsvp#status-history).
+
 ## Invariants
 
 - **One entry write path.** Every write to `RSVP.checkedInAt` and `RsvpDayCheckIn` goes through `commitCheckInProjection(Tx)` / `commitUndoCheckInProjection(Tx)`. Never `update` the column directly. Covered by `tests/integration/check-in.db.test.ts` (one history entry for concurrent scans and undo, eligibility in the write) and `tests/unit/ticket-check-in-publish.test.ts`.
@@ -195,6 +205,7 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 | `tests/unit/offline-pass-match.test.ts`, `tests/integration/offline-sync-cost.db.test.ts`, `pass-scan.db.test.ts` | Hash matching, older rosters, per-item sync charging, no raw tokens in the web roster |
 | `tests/unit/check-in-lists.test.ts`, `check-in-details.test.ts`, `check-in-refresh.test.ts`, `id-card-print.test.ts` | Lists, desk details, badges |
 | `tests/integration/check-in.db.test.ts`, `check-in-lists.db.test.ts` | Concurrency and eligibility against PostgreSQL |
+| `tests/unit/event-analytics-door.test.ts`, `event-analytics-live-route.test.ts`, `tests/integration/event-analytics-door.db.test.ts`, `tests/e2e/door-analytics-live.spec.ts` | Door analytics: peaks, sources, staff names for admins only, the live route's empty `404`s and per-user limit |
 | `tests/e2e/check-in-lists.spec.ts`, `fast-scan.spec.ts`, `public-smoke.spec.ts` | Desk, fast scan and ticket flows |
 
 ```bash
