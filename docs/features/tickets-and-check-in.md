@@ -1,24 +1,27 @@
 # Tickets and check-in
 
-Every RSVP carries an opaque `checkInToken` that serves as the attendee's QR ticket. Check-in sets `RSVP.checkedInAt` (the projection) and appends an immutable `CheckInEvent` row (the history), from one of five sources: the organiser desk, an offline replay, a PIN-locked door station, or the mobile app (scan or manual). An open ticket page "tears" its QR stub live when that happens. This page covers that write path, the realtime fan-out, offline mode, stations, custom check-in lists and badge printing. The one rule to remember: **all entry check-ins go through `commitCheckInProjection`**.
+Every RSVP carries an opaque `checkInToken` that serves as the attendee's QR ticket. Check-in sets `RSVP.checkedInAt` (the projection) and appends an immutable `CheckInEvent` row (the history), from one of five sources: the organiser desk, an offline replay, a PIN-locked door station, or the mobile app (scan or manual). An open ticket page "tears" its QR stub live when that happens. This page covers that write path, the desk, fast scan mode, the realtime fan-out, offline mode, door stations, custom check-in lists and badge printing. Two modules build on it and have their own pages: [per-day check-in](/features/daily-check-in) for multi-day events, and [event groups](/features/event-groups), whose pass QR codes, walk-ins and **Check in all** use the same commit. The one rule to remember: **all entry check-ins go through `commitCheckInProjection`** (or its in-transaction form `commitCheckInProjectionTx`).
 
 ## Key files
 
 | Path | Role |
 | --- | --- |
-| `lib/checkInMutations.ts` | `commitCheckInProjection`, `commitUndoCheckInProjection`: the only writers of `RSVP.checkedInAt` |
-| `lib/core/checkin.ts` | Desk cores: `previewCheckInByTokenForUser`, `checkInByTokenForUser`, `...ByRsvpIdForUser`, `undoCheckInForUser`, `lookupAttendeesForCheckInForUser`, `downloadOfflineCheckInRosterForUser`, `syncOfflineCheckInsForUser`, `loadRecentCheckInsForUser` |
+| `lib/checkInMutations.ts` | `commitCheckInProjection(Tx)`, `commitUndoCheckInProjection(Tx)`, `commitUndoCheckInProjectionDetailed`: the only writers of `RSVP.checkedInAt` and of per-day check-ins |
+| `lib/core/checkin.ts` | Desk cores: `previewCheckInByTokenForUser`, `checkInByTokenForUser`, `...ByRsvpIdForUser`, `undoCheckInForUser`, `lookupAttendeesForCheckInForUser`, `downloadOfflineCheckInRosterForUser`, `syncOfflineCheckInsForUser`, `loadRecentCheckInsForUser`, `fastScanForUser`, `checkInBookingForUser`, `previewWalkInForUser`, `admitWalkInForUser` |
 | `lib/checkIn.ts` | `parseCheckInPayload` (QR or pasted ticket URL), `gateCheckInForStatus` (eligibility rules shown to the desk) |
+| `lib/core/passScan.ts` | `resolvePassScanCode`: an event-group pass QR to this event's registration (see [Event groups](/features/event-groups#scanning)) |
+| `lib/checkInDays.ts`, `lib/checkInDayState.ts` | Per-day check-in rules and the desk/station day (see [Per-day check-in](/features/daily-check-in)) |
 | `lib/ticketCheckInEvents.ts` | `publishTicketCheckedIn`, `subscribeTicketCheckedIn`: Redis pub/sub or in-process `EventEmitter` |
-| `lib/ticketCheckInState.ts` | Token shape check, `findTicketCheckIn`, the minimal `{ checkedIn, checkedInAt }` state |
+| `lib/ticketCheckInState.ts`, `lib/ticketStreamRegistry.ts` | Token shape check, `findTicketCheckIn`, the minimal check-in state; bounds on open live streams |
 | `app/api/ticket/[token]/events/route.ts`, `status/route.ts`, `download/route.tsx` | SSE stream, status poll, printable ticket (`sharp` + `qrcode`) |
 | `components/ticket/ticketCheckInWatcher.ts` | Client watcher behind `useTicketCheckIn`: SSE with backoff, polling fallback |
-| `lib/offline-checkin.client.ts` | IndexedDB roster and queue (`yuyu-offline-checkin`, stores `rosters` and `queue`) |
-| `lib/checkInStation.ts`, `lib/stationPin.ts` | Station PIN hash and encryption, signed proof cookie, open window; PIN digit normalisation |
+| `lib/offline-checkin.client.ts` | IndexedDB roster and queue (`yuyu-offline-checkin`, stores `rosters` and `queue`), hash matching, purge and sign-out clean-up |
+| `lib/checkInStation.ts`, `lib/stationPin.ts`, `lib/stationPrivacy.ts` | Station PIN hash and encryption, signed proof cookie, automatic switch-off; PIN digit normalisation; masking for station answers |
 | `app/actions/checkin-station.ts`, `app/api/check-in/station/route.ts` | Set, rotate, reveal and disable the PIN; the station API |
+| `components/checkin/fastScan.ts`, `FastScanStatus.tsx` | Fast scan rules and result screen |
 | `lib/checkInListMutations.ts`, `lib/core/checkinLists.ts`, `lib/checkInLists.ts` | Custom lists: `commitListCheckIn`, `commitUndoListCheckIn`, list cores and gate |
 | `lib/idCardPrint.ts` | Badge layout maths, paper presets, templates, merge fields |
-| `app/ticket/[token]/page.tsx` | Attendee ticket page |
+| `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page) |
 | `app/[orgSlug]/[eventSlug]/check-in/page.tsx` | Public PIN-locked station page |
 | `components/checkin/*` | Desk UI (`EventCheckInClient`, `CheckInQrScanner`, `CheckInListDesk`, `IdCardPrintDialog`, ...) |
 
@@ -28,36 +31,66 @@ Every RSVP carries an opaque `checkInToken` that serves as the attendee's QR tic
 
 ```ts
 // lib/checkInMutations.ts
-const allowedStatuses = params.force
-  ? ["CONFIRMED", "WAITLISTED", "PENDING_APPROVAL"] as const
-  : ["CONFIRMED"] as const;
-const updated = await tx.rSVP.updateMany({
-  where: { id: params.rsvpId, checkedInAt: null, status: { in: [...allowedStatuses] } },
-  data: { checkedInAt: params.checkedInAt },
-});
-if (updated.count === 1) {
-  await tx.checkInEvent.create({
-    data: {
-      rsvpId: params.rsvpId,
-      actorUserId: params.actorUserId,
-      action: "CHECKED_IN",
-      source: params.source,
-      occurredAt: params.checkedInAt,
-    },
+function statusesFor(force: boolean): readonly RsvpStatus[] {
+  return force ? (["CONFIRMED", "WAITLISTED", "PENDING_APPROVAL"] as const) : (["CONFIRMED"] as const);
+}
+
+async function wholeEventCheckInTx(tx: Prisma.TransactionClient, params: CheckInParams): Promise<CheckInCommitResult> {
+  const updated = await tx.rSVP.updateMany({
+    where: { id: params.rsvpId, checkedInAt: null, status: { in: [...statusesFor(params.force)] } },
+    data: { checkedInAt: params.checkedInAt },
   });
-  return { state: "checked-in", checkedInAt: params.checkedInAt };
+  if (updated.count === 1) {
+    await tx.checkInEvent.create({
+      data: {
+        rsvpId: params.rsvpId,
+        actorUserId: params.actorUserId,
+        action: "CHECKED_IN",
+        source: params.source,
+        occurredAt: params.checkedInAt,
+      },
+    });
+    return { state: "checked-in", checkedInAt: params.checkedInAt };
+  }
+  // ...re-read: "missing", "already-checked-in" or "ineligible"
 }
 ```
 
-Eligibility lives **inside** the conditional write, so a status change or cancellation that races the scan can never be admitted from a stale preview. Zero rows updated means the core re-reads and returns `already-checked-in`, `ineligible` or `missing`. Only on a real transition, after commit, it calls `publishTicketCheckedIn` and `emitWebhookEvent({ type: "checkin.created" })`. `commitUndoCheckInProjection` mirrors this: conditional clear, a `CHECK_IN_UNDONE` history row, then `checkin.undone`.
+Eligibility lives **inside** the conditional write, so a status change or cancellation that races the scan can never be admitted from a stale preview. Zero rows updated means the commit re-reads and returns `already-checked-in`, `ineligible` or `missing`.
 
-`CheckInSource` is `"online" | "offline-sync" | "venue-station" | "mobile-scan" | "mobile-manual"` and must match the `CheckInEvent_known_source` CHECK constraint.
+Before writing, `commitCheckInProjectionTx` re-reads the event's check-in mode (per-day setting, dates, time zone, day start) with `SELECT ... FOR KEY SHARE` (`lockCheckInMode`). Turning per-day check-in on or off and editing the event take the `Event` row `FOR UPDATE`, which conflicts with it, so a scan that raced such a change writes nothing and returns `settings-changed` ("Check-in settings changed. Try again."). `FOR KEY SHARE` does not conflict with the `FOR NO KEY UPDATE` an event-group booking holds while it counts places, so a door scan never waits for a booking. For a per-day event the commit writes one `RsvpDayCheckIn` row instead; see [Per-day check-in](/features/daily-check-in#check-in-and-undo).
+
+Only on a real transition, after commit, it calls `publishTicketCheckedIn` and `emitWebhookEvent({ type: "checkin.created" })` (with a `day` for per-day events). The `...Tx` forms run inside a caller's transaction (walk-in admission uses this) and return an `afterCommit()` callback for those side effects. `commitUndoCheckInProjection` mirrors the commit: conditional clear, a `CHECK_IN_UNDONE` history row, then `checkin.undone`. Undoing the last check-in of a walk-in registration also deletes that registration inside the same transaction (see [Walk-in entry](/features/event-groups#walk-in-entry)); `commitUndoCheckInProjectionDetailed` reports `walkInRemoved`.
+
+`CheckInSource` is `"online" | "offline-sync" | "venue-station" | "mobile-scan" | "mobile-manual"` and must match the `CheckInEvent_known_source` CHECK constraint (and `RsvpDayCheckIn_known_source`, which also allows `enable-backfill`).
 
 Callers apply `gateCheckInForStatus(status, force)` first to give the desk a useful message: `CONFIRMED` passes, `WAITLISTED` needs Override (`force`), `PENDING_APPROVAL` and `REJECTED` are blocked. The commit's `force` list is the database-level backstop.
 
 ### Desk
 
-`/dashboard/:orgSlug/event/:eventId/check-in` uses the cores in `lib/core/checkin.ts`, which require organisation owner/admin or the exact `CHECK_IN` grant (`canAccessEvent(..., EventPermission.CHECK_IN)`) and apply the `checkin` rate limit. Preview then confirm (`previewCheckInByTokenForUser` → `checkInByTokenForUser`) keeps scanning fast while the commit re-checks everything. Recent check-ins are keyset-paged.
+`/dashboard/:orgSlug/event/:eventId/check-in` uses the cores in `lib/core/checkin.ts`, which require organisation owner/admin or the exact `CHECK_IN` grant (`canAccessEvent(..., EventPermission.CHECK_IN)`) and apply the `checkinUser` rate limit (300 a minute per operator, never per venue IP, because every gate device shares the venue network). Preview then confirm (`previewCheckInByTokenForUser` → `checkInByTokenForUser`) keeps scanning fast while the commit re-checks everything. Recent check-ins are keyset-paged.
+
+What the desk also does, each covered on its own page:
+
+- **Pass QR codes.** A scan that is not a ticket token is tried as an event-group pass (`resolvePassScanCode`), resolving to this event's own registration for that pass. A pass with no registration here answers **Not registered for this event** (`NOT_REGISTERED`), unless the event takes walk-ins.
+- **Main-entry note.** At an activity in a group, a small **Not checked in at main entry today** note on the confirm dialog and result panel; it never blocks entry.
+- **Check in all.** For a pass registration the confirm window lists **Also in this booking**, and `checkInBookingForUser` checks in each confirmed companion through the ordinary commit (never an override).
+- **Walk-ins.** At a grouped event that takes walk-ins, `previewWalkIn` / `admitWalkIn` add and check in a pass holder under the `Event` row lock. Only registration managers can override a full event.
+- **Event day.** On a per-day event the desk picks the day (`?day=`), and results, counts, Recent and Undo are per day.
+
+The first four are in [Event groups](/features/event-groups); the last in [Per-day check-in](/features/daily-check-in).
+
+### Fast scan mode
+
+A per-device switch, **Fast scan**, on the signed-in desk and the PIN door station (off by default, stored in `localStorage` under `yuyu.checkIn.fastScan`, never on the server). With it on, each scan makes one call with no confirm tap: `fastScan` (`fastScanForUser`) at the desk, the station's `fastScan` action at the station.
+
+- A ticket, or a pass registered here, is checked in as a confirmed preview would be. At an event that takes walk-ins (at the station, only with **Door station can add walk-ins**) a pass goes through `admitWalkIn`.
+- Fast scan **never** uses the waitlist override or the capacity override; those stay in the normal flow.
+- The result shows for `FAST_SCAN_RESULT_MS` (1.2 s) as **Checked in**, **Added and checked in**, **Already checked in**, **Full** with the count, **Not registered** or **Not checked in** with the reason. Each result has its own icon, words, tone and vibration pattern, so it never relies on colour alone, and is announced as an `aria-live` status. Sound has its own per-device switch.
+- The same code is ignored for `FAST_SCAN_REPEAT_MS` (4 s), and scans are ignored while a result is on screen or a request is in flight. A typed code is never held back.
+- A live count ("18 of 20 checked in") and **Undo last scan** (the ordinary undo) stay on screen. Badge printing needs the normal flow.
+
+The rules are pure functions in `components/checkin/fastScan.ts`, covered by `tests/unit/fast-scan.test.ts`.
 
 ### Live ticket tear
 
@@ -71,49 +104,67 @@ sequenceDiagram
   participant Phone as Ticket page
   Phone->>SSE: open stream, ticketEvents limit 60 per min per IP
   SSE-->>Phone: event state, checkedIn false
-  Desk->>Core: rsvpId, source, force
-  Core->>DB: conditional update and CheckInEvent insert
+  Desk->>Core: rsvpId, source, force, day
+  Core->>DB: re-read mode FOR KEY SHARE, conditional update and history insert
   Core-->>Bus: after commit, publish on yuyu:ticket-checkin:rsvpId
   Core-->>Core: emitWebhookEvent checkin.created
   Bus-->>SSE: message
   SSE-->>Phone: event checked-in, tear the QR
 ```
 
-- Channels are `yuyu:ticket-checkin:` + RSVP id. The ticket token never enters Redis, its monitoring or logs.
+- Channels are `yuyu:ticket-checkin:` + RSVP id. The ticket token never enters Redis, its monitoring or logs. The message is `{ checkedInAt }`, plus `day` (`YYYY-MM-DD`) on per-day events.
 - With `REDIS_URL`, one lazily created subscriber connection per process is shared with per-channel reference counting. Without Redis, an `EventEmitter` stored on `globalThis` under `Symbol.for("yuyu.ticketCheckInEmitter")` is used, which only reaches viewers on the same instance.
 - Publishing is fire-and-forget and never throws; a failed Redis publish falls back to local dispatch.
 - The SSE route sends a `: ping` every 25 s, closes after 10 minutes, and sets `X-Accel-Buffering: no`. The client watcher re-checks `/status` every 15 s while the stream is open and polls every 4 s when SSE is unavailable.
-- `/status` returns only `{ checkedIn, checkedInAt }` (`ticketStatus`, 120/min per IP); malformed or unknown tokens get an empty 404.
+- Open streams are bounded per process (`lib/ticketStreamRegistry.ts`): at most 4 per ticket (a further one replaces the oldest), 200 per client address unless `TICKET_STREAMS_PER_ADDRESS` says otherwise (a further one gets 429 and the page falls back to its status check), and 5,000 in all (a new stream replaces the oldest of the busiest address).
+- `/status` returns only `{ checkedIn, checkedInAt }` (`ticketStatus`, 120/min per IP); malformed or unknown tokens get an empty 404. On a [per-day](/features/daily-check-in#surfaces) event both routes describe today's check-in and add `day` and `days`.
+- `/ticket/:token` for an event-group pass registration redirects to the pass page (`/pass/:viewToken`), whose QR works at every event in the group.
 
 ### Offline mode
 
-`downloadOfflineCheckInRosterForUser` returns the full roster, including ticket tokens, to `CHECK_IN` holders only. `lib/offline-checkin.client.ts` keeps the roster and a queue of pending check-ins in IndexedDB. `syncOfflineCheckInsForUser` replays the queue through `commitCheckInProjection` with source `offline-sync`, refusing duplicates in the batch, RSVPs from another event, and times outside the event window (from 24 h before the start to the earlier of now + 5 min and 1 h after the end).
+`downloadOfflineCheckInRosterForUser` returns the roster to `CHECK_IN` holders only. Since roster version 5 (`OFFLINE_ROSTER_VERSION`) the web desk's rows carry `ticketTokenHash` and `passScanCodeHash` (SHA-256, hex) instead of the bearer values: the desk hashes each scan with Web Crypto (`hashOfflineCode`) before matching, and builds a badge QR from the code it just scanned. The mobile roster (`includeRawTokens`) also carries the raw `ticketToken` and `passScanCode`, deprecated in mobile contract 1.4.0 in favour of the hashes.
+
+`lib/offline-checkin.client.ts` keeps the roster and a queue of pending check-ins in IndexedDB. Rosters live 24 hours: `purgeExpiredOfflineRosters` deletes every expired one when a desk loads, and `clearOfflineCheckInRosters` removes all of them at sign-out (`lib/signOut.client.ts`), so the next person on a shared device can't read them. Queued check-ins hold only registration ids and times, so they stay and sync later.
+
+`syncOfflineCheckInsForUser` replays the queue through `commitCheckInProjection` with source `offline-sync`. It refuses duplicates in the batch, RSVPs from another event, and times outside the event window (from 24 h before the start to the earlier of now + 5 min and 1 h after the end). Items already on record are answered from one set-based read, with no transaction. Each remaining write is charged against the per-user `checkinSync` bucket (300 a minute, kept apart from `checkinUser` so a backlog never refuses live scans); items over the allowance stay queued with a message. The web desk sends at most 200 items per call (`OFFLINE_SYNC_BATCH`).
+
+The roster also says whether the event is grouped (`isGrouped`) and takes walk-ins (`walkIns`), gives pass registrations a per-event `bookingKey` for offline **Check in all**, and carries per-day state for per-day events. Walk-ins always need a connection.
 
 ### PIN-locked door stations
 
 `/:orgSlug/:eventSlug/check-in` lets volunteers without an account check people in.
 
-- `createOrRotateCheckInStation`, `revealCheckInStationPin` and `disableCheckInStation` require a recent sign-in (`hasRecentAuthentication`). PINs are 8 digits from `crypto.randomInt`, stored as a bcrypt hash (`checkInStationPinHash`) plus an AES-256-GCM copy (`checkInStationPinEncrypted`, `v2` format with a domain-separated key) so admins can reveal it.
-- `POST /api/check-in/station` verifies the PIN under the `checkinStationPin` limit (5/min per IP and event) and sets an HMAC-signed proof cookie (`yuyu.check-in-station.v2`) bound to event id, `checkInStationSecretVersion` and expiry. Rotating or disabling bumps the version and invalidates every proof.
-- A station opens 24 h before the start and closes 1 h after the end (`isCheckInStationOpen`). It commits with source `venue-station` and `actorUserId: null`.
-- `normalizeStationPin` accepts ASCII, Arabic-Indic, Extended Arabic-Indic and Devanagari digits and keeps the first eight.
+- **Managing the PIN.** `createOrRotateCheckInStation`, `revealCheckInStationPin` and `disableCheckInStation` need organisation owner or admin (`requireOrgRole(..., "ADMIN")`) and a recent sign-in (`hasRecentAuthentication`). PINs are 8 digits from `crypto.randomInt`, stored as a bcrypt hash (`checkInStationPinHash`) plus an AES-256-GCM copy (`checkInStationPinEncrypted`, `v2` format with a domain-separated key) so admins can reveal it. `normalizeStationPin` accepts ASCII, Arabic-Indic, Extended Arabic-Indic and Devanagari digits and keeps the first eight.
+- **When it works.** There are no opening hours: the PIN works whenever the station is on. A station switches itself off 7 days after the event ends (`STATION_AUTO_OFF_AFTER_END_MS`, `isStationExpired`) While it is off this way, a new PIN can't be set (`STATION_EXPIRED_MESSAGE`), though an admin can still turn the station off to delete the stored PIN. Because the check is derived from the end date on every request, moving the end date later switches the station back on by itself, with the same PIN, until 7 days after the new end.
+- **Unlock.** `POST /api/check-in/station` with `action: "unlock"` sets an HMAC-signed proof cookie (`yuyu.check-in-station.v2`, `SameSite=Strict`, 24 hours) bound to event id, `checkInStationSecretVersion` and expiry. Rotating or disabling bumps the version and invalidates every proof. Successful unlocks are audited as `CHECK_IN_STATION_UNLOCKED` (event and organisation only).
+- **Wrong-PIN limits.** Unlock attempts are rate limited per address (`checkinStationUnlockIp`, `checkinStationPin`), and wrong PINs count against two caps for the current PIN version (`checkinStationPinFailures`, `checkinStationPinIpFailures`; sizes in `lib/rateLimit.ts`). Each attempt is reserved atomically before bcrypt and given back when the PIN is right, so parallel guesses can't overshoot. When the cap is reached the station refuses to unlock for up to an hour. Devices that are already unlocked keep working, and **setting a new PIN reopens it at once**. The lock is audited (`CHECK_IN_STATION_PIN_LOCKED` with the version), raises an operations alert, and the Check-in tab says to change the PIN. A 429 carries `Retry-After: 60` and `Cache-Control: no-store`.
+- **No station oracle.** An unknown event, a station that is off or expired, and a draft, offline or cancelled event are answered exactly like a wrong PIN: the same limiters (keyed by a digest of the requested slugs), one bcrypt comparison against a fixed hash, and a 401. Other actions without a valid proof get the same 401, and the station page is a 404 for all of them.
+- **After unlock.** Each request is limited per unlocked device (`checkinStation`, 300 a minute), not per venue IP. It commits with source `venue-station` and `actorUserId: null`.
+- **The day.** The station never accepts a day from the browser (the strict body schema has no `day`, so sending one is a 400); on per-day events it always uses today's operating day.
+- **What it shows.** Search (`lookup`, 12 results) matches names, or one whole email address exactly (case-insensitive), so masked emails can't be rebuilt from substrings. Emails are masked (`lib/stationPrivacy.ts`) except for the guest whose code this request scanned. Registration answers other than the organiser's door details (`checkInDetails`) are returned only for that scanned guest too, and the badge QR (`checkInQrToken`) only for a ticket token the request itself supplied, or a pass (the pass scan code). Booking companions show masked names, status and check-in state only.
+- **Overrides.** The station accepts `force` (the waitlist override) only when the event's **Door station can add walk-ins when full** switch (`stationCanOverrideCapacity`) is on; otherwise it hides the switch and refuses.
+- **Request hygiene.** The route checks same-origin and `application/json` first (`refuseCrossSiteJsonMutation`, 403 or 415) and reads at most 16 KiB of body (`readBoundedJson`, 413 beyond).
 
 ### Custom check-in lists
 
-Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `CheckInListRecord` (unique per list and RSVP) and `CheckInListEvent` history. `commitListCheckIn` locks the RSVP row `FOR UPDATE`, share-locks the list `FOR SHARE` (so it cannot be archived mid-scan), applies `gateListCheckIn` (the entry gate plus an optional `requiresEntryCheckIn`) and writes record and history. It **never** touches `RSVP.checkedInAt`, `CheckInEvent` or the realtime channel. Setting up lists needs `EDIT_DETAILS`; scanning into them needs `CHECK_IN` (`lib/core/checkinLists.ts`).
+Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `CheckInListRecord` (unique per list and RSVP) and `CheckInListEvent` history. `commitListCheckIn` locks the RSVP row `FOR UPDATE`, share-locks the list `FOR SHARE` (so it cannot be archived mid-scan), applies `gateListCheckIn` (the entry gate plus an optional `requiresEntryCheckIn`) and writes record and history. It **never** touches `RSVP.checkedInAt`, `CheckInEvent` or the realtime channel. Pass QR codes resolve through `resolvePassScanCode` here too. On a per-day event a list can be tied to one day (`CheckInList.eventDay`), and "Only after entry check-in" then means entry on that day. Setting up lists needs `EDIT_DETAILS`; scanning into them needs `CHECK_IN` (`lib/core/checkinLists.ts`).
 
 ### Badge printing
 
-`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Designs are stored in the browser per event; the QR is generated locally.
+`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Designs are stored in the browser per event; the QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
 
 ## Invariants
 
-- **One entry write path.** Every write to `RSVP.checkedInAt` goes through `commitCheckInProjection` / `commitUndoCheckInProjection`. Never `update` the column directly. Covered by `tests/integration/check-in.db.test.ts` (one history entry for concurrent scans and undo, eligibility in the write) and `tests/unit/ticket-check-in-publish.test.ts`.
+- **One entry write path.** Every write to `RSVP.checkedInAt` and `RsvpDayCheckIn` goes through `commitCheckInProjection(Tx)` / `commitUndoCheckInProjection(Tx)`. Never `update` the column directly. Covered by `tests/integration/check-in.db.test.ts` (one history entry for concurrent scans and undo, eligibility in the write) and `tests/unit/ticket-check-in-publish.test.ts`.
 - **Eligibility in the `WHERE` clause.** Do not move the status check into a prior read.
-- **New sources need the constraint.** Add a value to `CheckInSource` and to `CheckInEvent_known_source` in a migration, together.
+- **Mode re-checked in the commit.** The day is resolved before the transaction; the commit re-reads the mode `FOR KEY SHARE` and refuses with `settings-changed` if it no longer fits. Anything that changes the per-day setting, dates or time zone must take the `Event` row `FOR UPDATE` explicitly.
+- **New sources need the constraint.** Add a value to `CheckInSource` and to `CheckInEvent_known_source` (and `RsvpDayCheckIn_known_source`) in a migration, together.
 - **Publish after commit, best effort.** A realtime or webhook failure must never fail a check-in.
-- **Channels keyed by RSVP id.** Ticket tokens are bearer capabilities: never log them, never use them as channel names, and return only check-in state from `/status` and `/events`.
-- **Rosters with tokens only for `CHECK_IN` holders.** Stations never receive rosters, exports, PINs or proofs.
+- **Channels keyed by RSVP id.** Ticket tokens and pass scan codes are bearer capabilities: never log them, never use them as channel names, and return only check-in state from `/status` and `/events`.
+- **Rosters only for `CHECK_IN` holders, hashed on the web.** The web offline desk never receives raw ticket tokens or pass codes. Stations never receive rosters, exports, PINs or proofs.
+- **The station decides its own day and override.** Never accept a day from the station client, and accept `force` only with `stationCanOverrideCapacity`.
+- **A missing station looks like a wrong PIN.** Keep the same limiters, bcrypt work and status code for unknown, off, expired and unpublished stations.
+- **Fast scan never overrides.** No waitlist or capacity override without the confirm step.
 - **Lists are independent of entry.** List check-ins never change entry state, and entry check-in never writes list records.
 - **Shared singletons on `globalThis`.** The in-process emitter must be shared between the Server Action and route-handler bundles, so it lives under a `Symbol.for` key.
 
@@ -121,13 +172,15 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 
 **Add a new check-in surface** (for example a kiosk API)
 
-1. Authenticate and authorise (or verify a capability) at the boundary, and resolve the RSVP scoped to the event.
+1. Authenticate and authorise (or verify a capability) at the boundary, rate limit per operator or device rather than per venue IP, and resolve the RSVP scoped to the event (try `resolvePassScanCode` when the event is grouped).
 2. Call `gateCheckInForStatus` for a user-facing message.
-3. Commit with `commitCheckInProjection({ rsvpId, actorUserId, source, checkedInAt, force })`.
-4. If you need a new `source`, extend `CheckInSource` and the CHECK constraint in one migration (see [Change the schema](/guides/change-the-schema)).
+3. Resolve the day with `deskCheckInDay` or `stationCheckInDay` and commit with `commitCheckInProjection({ rsvpId, actorUserId, source, checkedInAt, force, day })`. Handle `settings-changed`.
+4. If you need a new `source`, extend `CheckInSource` and the CHECK constraints in one migration (see [Change the schema](/guides/change-the-schema)).
 5. Add tests mirroring `tests/unit/check-in-station-route.test.ts` and an integration case in `check-in.db.test.ts`.
 
-**Show more on the live ticket**: don't. The SSE payload is deliberately `{ checkedInAt }`. Render extra data server-side on reload instead.
+**Show more on the live ticket**: don't. The SSE payload is deliberately `{ checkedInAt }` (plus `day` on per-day events). Render extra data server-side on reload instead.
+
+**Return more from the station**: only for the guest the request scanned; mask everyone else, and never return another guest's email, ticket token or scan code (`tests/integration/check-in-station-hardening.db.test.ts`).
 
 **Add a list feature**: change `gateListCheckIn` in `lib/checkInLists.ts` and keep the lock order in `commitListCheckIn` (RSVP `FOR UPDATE`, then list `FOR SHARE`).
 
@@ -137,21 +190,25 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 | --- | --- |
 | `tests/unit/ticket-check-in-events.test.ts`, `ticket-check-in-publish.test.ts`, `ticket-check-in-routes.test.ts`, `ticket-check-in-watcher.test.ts`, `use-ticket-check-in.test.ts` | Live ticket |
 | `tests/unit/check-in-station.test.ts`, `check-in-station-actions.test.ts`, `check-in-station-route.test.ts`, `station-pin.test.ts` | Stations |
+| `tests/integration/check-in-station-hardening.db.test.ts`, `station-auto-off.db.test.ts` | PIN ceiling under parallel guesses, a new PIN reopening, unlock audit, "no station" like a wrong PIN, search and answer limits, the override switch, automatic switch-off |
+| `tests/unit/fast-scan.test.ts`, `tests/integration/fast-scan.db.test.ts` | Fast scan results, repeats, count; no override, walk-ins until full, the station |
+| `tests/unit/offline-pass-match.test.ts`, `tests/integration/offline-sync-cost.db.test.ts`, `pass-scan.db.test.ts` | Hash matching, older rosters, per-item sync charging, no raw tokens in the web roster |
 | `tests/unit/check-in-lists.test.ts`, `check-in-details.test.ts`, `check-in-refresh.test.ts`, `id-card-print.test.ts` | Lists, desk details, badges |
 | `tests/integration/check-in.db.test.ts`, `check-in-lists.db.test.ts` | Concurrency and eligibility against PostgreSQL |
-| `tests/e2e/check-in-lists.spec.ts`, `public-smoke.spec.ts` | Desk and ticket flows |
+| `tests/e2e/check-in-lists.spec.ts`, `fast-scan.spec.ts`, `public-smoke.spec.ts` | Desk, fast scan and ticket flows |
 
 ```bash
-npx vitest run tests/unit/ticket-check-in-publish.test.ts tests/unit/check-in-station-route.test.ts
-npm run test:integration -- tests/integration/check-in.db.test.ts tests/integration/check-in-lists.db.test.ts
-npx playwright test tests/e2e/check-in-lists.spec.ts
+npx vitest run tests/unit/ticket-check-in-publish.test.ts tests/unit/check-in-station-route.test.ts tests/unit/fast-scan.test.ts
+npm run test:integration -- tests/integration/check-in.db.test.ts tests/integration/check-in-station-hardening.db.test.ts tests/integration/offline-sync-cost.db.test.ts
+npx playwright test tests/e2e/check-in-lists.spec.ts tests/e2e/fast-scan.spec.ts
 ```
 
 Release testing should exercise the live tear with and without Redis and behind the production reverse proxy (nginx needs `proxy_buffering off` for `text/event-stream`).
 
 ## Further reading
 
-- [FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md) (tickets and check-in) and [TESTING.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/TESTING.md)
+- [FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md) (tickets and check-in), [SECURITY.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/SECURITY.md) and [TESTING.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/TESTING.md)
+- [Per-day check-in](/features/daily-check-in) and [Event groups](/features/event-groups) (pass scanning, walk-ins, Check in all)
 - [Realtime](/architecture/realtime) for the SSE and Redis details
 - [Permissions](/architecture/permissions) for `CHECK_IN` and `EDIT_DETAILS`
 - [Registration and RSVP](/features/registration-and-rsvp), [Crew](/features/crew)

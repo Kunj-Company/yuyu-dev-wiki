@@ -72,6 +72,8 @@ const features: Item[] = [
   ["Events & websites", "/features/events-and-websites"],
   ["Registration & RSVP", "/features/registration-and-rsvp"],
   ["Tickets & check-in", "/features/tickets-and-check-in"],
+  ["Per-day check-in", "/features/daily-check-in"],
+  ["Event groups & passes", "/features/event-groups"],
   ["Teams", "/features/teams"],
   ["Hackathon judging", "/features/hackathon-judging"],
   ["Event crew", "/features/crew"],

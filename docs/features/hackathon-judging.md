@@ -9,7 +9,7 @@ One-off events in either registration mode can take project submissions, have ju
 | `lib/core/judging.ts` | Entrant resolution, submission save/submit/withdraw, submission links, settings, rubric, awards, disqualification, conflict of interest, judging status, publish/unpublish results, judge workspace, organiser results, exports, public results and gallery |
 | `lib/core/judgingOps.ts` | `setReviewsPerProject`, `previewAutoAssignment`, `applyAutoAssignment`, `loadJudgingProgress(Page)` |
 | `lib/core/judgingEntrants.ts` | *Not submitted* entrants (`listUnsubmittedEntrants`) |
-| `lib/core/submissionLifecycle.ts` | `retireSoloSubmissionForTeamTx`, `captureSubmissionSnapshotTx`, `restoreSubmissionSnapshotTx` |
+| `lib/core/submissionLifecycle.ts` | `retireSoloSubmissionForTeamTx`, `competitionRecordRemovalRefusalTx`, `teamEntryLockedTx`, `captureSubmissionSnapshotTx`, `restoreSubmissionSnapshotTx` |
 | `lib/judgingScore.ts` | `judgeWeightedPercent`, `judgeScales`, `adjustedJudgeScore`, `computeJudgingResultsFromReviews`, `roundToOneDecimal` |
 | `lib/judgingAssignment.ts` | `planAutoAssignment` (deterministic, pure), `planFingerprint` |
 | `lib/judgingProgress.ts` | `findOutliers`, `isStaleReview`, `effectiveReviewTarget`, limits |
@@ -28,13 +28,13 @@ One-off events in either registration mode can take project submissions, have ju
 flowchart LR
   A["submissionsEnabled"] --> B["Window open..close"]
   B --> C["DRAFT, SUBMITTED, WITHDRAWN"]
-  C --> D["judgingStatus OPEN"]
+  C --> D["judgingStatus OPEN, entries locked"]
   D --> E["CLOSED, scores frozen"]
   E --> F["Awards from ranked table"]
   F --> G["Publish results"]
 ```
 
-Event fields: `submissionsEnabled`, `submissionsOpenAt` / `submissionsCloseAt` (CHECK keeps close after open), `judgingStatus` (`NOT_STARTED`, `OPEN`, `CLOSED`), `judgesSeeAll`, `projectGalleryPublic`, `resultsPublishedAt`, `resultsAnnouncedAt`, `reviewsPerProject` (CHECK 1..20), `scoreNormalization` (`RAW` or `ZSCORE`), and the opt-in `emailEntrantsOnResults` and `emailSubmissionReceipts` (both default `false`).
+Event fields: `submissionsEnabled`, `submissionsOpenAt` / `submissionsCloseAt` (CHECK keeps close after open; once judging has started the closing time can't be moved back into the future), `judgingStatus` (`NOT_STARTED`, `OPEN`, `CLOSED`), `judgesSeeAll`, `projectGalleryPublic`, `resultsPublishedAt`, `resultsAnnouncedAt`, `reviewsPerProject` (CHECK 1..20), `scoreNormalization` (`RAW` or `ZSCORE`), and the opt-in `emailEntrantsOnResults` and `emailSubmissionReceipts` (both default `false`).
 
 Locking is deliberate: **entrant and judge writes take `FOR SHARE` on the `Event` row** (`lockEventShared`), **organiser changes take `FOR UPDATE`** (`lockEventForOrganiser`, scoped by `organisationId`). Closing the window, freezing the rubric or closing judging therefore serialises with in-flight submissions and scores. The window is compared with server time inside the write transaction (`isSubmissionWindowOpen`, which also requires `PUBLISHED`).
 
@@ -42,11 +42,13 @@ Locking is deliberate: **entrant and judge writes take `FOR SHARE` on the `Event
 
 | To | Allowed when |
 | --- | --- |
-| `OPEN` | Submissions on, results not published, at least one criterion |
+| `OPEN` | Submissions on, results not published, at least one criterion. A submission window that is still open is closed at that moment (`submissionsCloseAt` becomes now, recorded as `submissionsClosedEarly`); opening judging before the window has opened is refused |
 | `CLOSED` | Currently `OPEN` |
 | `NOT_STARTED` | No scores or reviews exist and results are not published |
 
 The status is written with `updateMany({ where: { judgingStatus: from } })` and audited `JUDGING_STATUS_CHANGED` in the same transaction.
+
+Every organiser change writes its audit event in the same transaction as the change: settings, rubric changes (`JUDGING_CRITERION_CREATED`, `_UPDATED`, `_DELETED`, `JUDGING_CRITERIA_REORDERED`), judge assignment (`JUDGE_ASSIGNED`, `JUDGE_UNASSIGNED`, `JUDGES_AUTO_ASSIGNED`), award winners (`AWARD_WINNER_SET`, `AWARD_WINNER_REMOVED`, with `resultsPublished` saying whether results were already public), disqualification, judging status and results. Criterion and award names and disqualification reasons are organiser text and stay out of audit metadata.
 
 ### Submissions and entrant authority
 
@@ -61,9 +63,23 @@ The status is written with `updateMany({ where: { judgingStatus: from } })` and 
 
 `requestSubmissionLink` replaces the row (retiring the old link) and refuses crew and unconfirmed registrations; the action applies the `invite` rate limit per RSVP. Holding a ticket alone never opens a submission. Joining a team calls `retireSoloSubmissionForTeamTx`: a `SUBMITTED` solo project blocks the move, drafts and withdrawn ones are discarded. `submission-received` receipts are queued only when `emailSubmissionReceipts` is on.
 
+### Submissions lock when judging opens
+
+Judges must score what entrants submitted, and a published winner must stay as published. So once judging has started (`judgingStatus` is not `NOT_STARTED`) or results are published (`entrantChangesLocked`, checked under the `Event` lock):
+
+- Entrants can no longer save, submit, edit or withdraw a project, whatever the window says ("Judging has started, so projects can no longer be changed or withdrawn. Contact the organisers."). The entrant page shows the project read-only.
+- An entrant can't erase a project that is in the competition (`SUBMITTED` or `DISQUALIFIED`): disbanding the team, a solo entrant cancelling their registration, and the last member leaving are refused (`competitionRecordRemovalRefusalTx`). Other members can still leave; the team and its project stay.
+- A team whose project is in the competition can't be changed from the entrant side (`teamEntryLockedTx`): no member added by the leader, no join by link or form, no solo registration moved in, no invitation or request sent or accepted, and no rename (the team name is what judges, results and awards show).
+
+Organisers keep their own controls: rename, move, disqualify and reinstate, awards, reopening judging while results are unpublished, and deleting a team or registration with undo (which restores the judging record). Before judging starts, a disbanded team or cancelled solo RSVP still takes its submission with it (cascade).
+
 ### Judges and conflict of interest
 
-Judges are organisation owners/admins or collaborators with the `JUDGE` grant. A judge-only collaborator (`hasNonJudgePermission` false) sees only the judging workspace. `conflictKeysFor(tx, eventId, userIds)` collects the RSVP and team ids each judge's own account holds on the event; `hasConflictOfInterest` hides and refuses those entries at read and write, and automatic assignment never assigns them. With `judgesSeeAll = false`, judges see only `JudgeAssignment` rows.
+Judges are organisation owners/admins or collaborators with the `JUDGE` grant. A judge-only collaborator (`hasNonJudgePermission` false) sees only the judging workspace. With `judgesSeeAll = false`, judges see only `JudgeAssignment` rows.
+
+`conflictKeysFor(tx, eventId, userIds)` collects, for each judge, the RSVP and team ids of the registrations on the event that are the judge's own: those their account owns, **and** registrations without an account under the judge's account email (`attendeeKey` `guest:<that email>`, or a `guestEmail` equal to it in any letter case). That covers teammates added by a leader, guest sign-ups and organiser-added guests, which carry no account id. `hasConflictOfInterest` hides and refuses those entries at read and write, and automatic assignment never assigns them.
+
+A review a judge already submitted stops counting once they conflict with the entry, with one exception (`reviewCountsDespiteConflict`): when the conflict comes only from registrations without an account that were all created **after** the review was submitted. Entrants control who registers under which address, so otherwise a team could void a judge's review by adding that judge's email after being scored. Such reviews keep counting and the Results tab lists how many there are (`lateConflictReviews`) for organisers to check. A judge registered under a different address can only be spotted by the organisers.
 
 `saveJudgeScores` writes `JudgeScore` (unique per submission, judge, criterion; integers 0..`maxScore`). `submitJudgeReview` sets `JudgeReview.submittedAt` once every criterion is scored. Refusal codes for the mobile API: `JUDGING_CLOSED`, `INCOMPLETE_SCORES`, `NOT_VISIBLE`.
 
@@ -107,7 +123,9 @@ A judge with fewer than 3 counted reviews (`ZSCORE_MIN_REVIEWS`) or $\sigma_j \l
 - **Re-scope every id.** Each id from a browser is re-read with its `eventId`, and the event with its `organisationId`. `tests/integration/judging.db.test.ts` re-scopes entrant, organiser and judge ids to other events and organisations.
 - **Window checked against server time in the transaction**, never only in the UI.
 - **Rubric frozen after `NOT_STARTED`; scores frozen after `OPEN`.**
-- **Conflict of interest at read, write and assignment.** Use `conflictKeysFor` + `hasConflictOfInterest` in any new judge-facing query.
+- **Conflict of interest at read, write and assignment.** Use `conflictKeysFor` + `hasConflictOfInterest` in any new judge-facing query, and `reviewCountsDespiteConflict` wherever submitted reviews are counted (results and progress both do).
+- **Entries lock at judging open.** New entrant-side writes must check `entrantChangesLocked` (projects) or `teamEntryLockedTx` / `competitionRecordRemovalRefusalTx` (rosters and removals) under the `Event` lock.
+- **Audit in the same transaction**, without organiser text in the metadata.
 - **No private data in judge or public DTOs.** No emails, answers, tickets, scores, comments or disqualification reasons outside the organiser views. `tests/unit/judging-dto.test.ts` enforces it.
 - **Hackathon emails are opt-in.** Never add an automatic send; both switches default to off and are copied on clone.
 - **Scoring maths lives in `lib/judgingScore.ts` only.** Organiser tables, the CSV and the awards picker all use `computeJudgingResultsFromReviews`.
@@ -133,6 +151,7 @@ A judge with fewer than 3 counted reviews (`ZSCORE_MIN_REVIEWS`) or $\sigma_j \l
 | `tests/unit/judging-score.test.ts` | Formula, rounding, tie ranks |
 | `tests/unit/judging-assignment.test.ts`, `judging-progress.test.ts`, `judging-validators.test.ts`, `judging-dto.test.ts`, `judging-permissions.test.ts`, `judging-outbox.test.ts` | Assignment, outliers, validation, DTO privacy, JUDGE grant, emails |
 | `tests/unit/submission-actions.test.ts`, `submission-account.test.ts`, `judge-workspace.test.ts`, `hackathon-emails.test.ts`, `project-links.test.ts` | Entrant and judge surfaces |
+| `tests/integration/judging-conflict-guest-email.db.test.ts`, `hackathon-entrant-lock.db.test.ts`, `judging-audit.db.test.ts` | Conflicts by guest email (including a late conflict), entry and roster locks after judging opens, audit rows |
 | `tests/integration/judging.db.test.ts`, `judging-core.db.test.ts`, `judging-ops.db.test.ts`, `judging-results-equivalence.db.test.ts`, `judging-normalise-next.db.test.ts`, `judging-paging.db.test.ts`, `judging-organiser-paging.db.test.ts`, `hackathon-email-toggles.db.test.ts` | Database-backed rules and concurrency |
 | `tests/e2e/judging.spec.ts`, `judging-ops.spec.ts`, `gallery.spec.ts` | Browser flows |
 
