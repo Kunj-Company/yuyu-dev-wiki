@@ -15,6 +15,7 @@ One-off events in either registration mode can take project submissions, have ju
 | `lib/judgingProgress.ts` | `findOutliers`, `isStaleReview`, `effectiveReviewTarget`, limits |
 | `lib/judgingAccess.ts`, `lib/judgingPermissions.ts` | `resolveJudgeContext`, `resolveJudgingOrganiser`; `judgingPermissionsFor`, `hasNonJudgePermission` |
 | `lib/judgingDto.ts`, `lib/judgingExport.ts`, `lib/judgingPaging.ts`, `lib/judgingOrganiserPaging.ts` | DTOs, CSV, keyset paging |
+| `lib/judgingCache.ts` | Per-event cache of the organiser aggregates: `cachedJudgingAggregate`, `invalidateJudgingAggregates`, `judgingDataStamp` |
 | `lib/submissionToken.ts`, `lib/hackathonEmails.ts`, `lib/publicJudgingPage.ts` | Submission link token and paths, opt-in email helpers, public page access |
 | `app/actions/judging.ts`, `judging-admin.ts`, `judging-ops.ts`, `submissions.ts` | Server Action wrappers |
 | `app/submit/[token]/page.tsx`, `app/[orgSlug]/[eventSlug]/projects/page.tsx`, `results/page.tsx` | Solo submission page, public gallery, public results |
@@ -113,6 +114,17 @@ A judge with fewer than 3 counted reviews (`ZSCORE_MIN_REVIEWS`) or $\sigma_j \l
 - **Progress**: `findOutliers` flags a judge more than 2 population SD from the others' mean on a project (with 3 or more judges), or, with exactly two judges, more than 25 points apart. `isStaleReview` flags saved, unsubmitted scores older than 24 h. Sections page 25 at a time.
 - **Disqualify / reinstate**: private reason stored on the submission, audited; a disqualified or withdrawn project loses its award places.
 
+### Judging aggregate cache
+
+On a large hackathon the organiser ranking (`loadJudgingResults`, also used by the Awards picker and saved-view presets), the Progress model (`loadJudgingProgress`, `loadJudgingProgressPage`) and the Judges list (`loadJudgeProgress`) each read every judge's work on every project. `lib/judgingCache.ts` keeps the computed model in process memory so repeated views reuse it:
+
+- Only events with at least 100 projects (`JUDGING_CACHE_MIN_PROJECTS`) are cached; smaller ones are computed on every request and never touch Redis. At most 24 entries per process, each kept 30 s (`JUDGING_CACHE_TTL_MS`); concurrent requests share one computation, and values are frozen.
+- An entry is used only while every part of its key still matches, each read fresh per request: the judging settings that shape the result, a per-event **judging version** that every judging core bumps after its transaction commits (`invalidateJudgingAggregates`, kept in Redis under `yuyu:judging-version:` when `REDIS_URL` is set, so a write on one replica reaches all of them), a stamp of the event's projects and teams (count and summed `updatedAt`), and a digest of the eligible judges and their conflicts of interest.
+- If Redis can't be read, the aggregate is computed without the cache, never served stale. Changes outside the application (direct SQL, an entrant renaming their account) show within 30 s.
+- Each loader checks the event against the caller's organisation and the owner/admin role **before** it looks at the cache. The judge workspace, the mobile judging API, public results, the gallery and the CSV export use their own, uncached loaders.
+
+The judge conflict-of-interest lookup reads registrations without an account with one equality on the lower-cased `guestEmail` (plus the `guest:` attendee key) instead of a pattern per judge.
+
 ### Awards and results
 
 `EventAward` and `EventAwardWinner` (unique per award and place, and per award and submission) are filled by hand; only submitted projects can win. `publishResults` requires `CLOSED`, is idempotent, and under the organiser lock sets `resultsPublishedAt`. When `emailEntrantsOnResults` is on, the first announcement queues one `results-published` email per confirmed registration (deduplicated by address) and sets `resultsAnnouncedAt`; when off, nothing is queued and `sendResultsAnnouncement` can send later under the same lock. Unpublish and republish never email an address twice. The public pages (`/results`, `/projects`) use `loadPublicResults` and `loadProjectGallery` and follow the event page's access rules, returning a real 404 otherwise. The gallery appears only when `isProjectGalleryVisible` (window closed and `projectGalleryPublic`).
@@ -128,6 +140,7 @@ A judge with fewer than 3 counted reviews (`ZSCORE_MIN_REVIEWS`) or $\sigma_j \l
 - **Audit in the same transaction**, without organiser text in the metadata.
 - **No private data in judge or public DTOs.** No emails, answers, tickets, scores, comments or disqualification reasons outside the organiser views. `tests/unit/judging-dto.test.ts` enforces it.
 - **Hackathon emails are opt-in.** Never add an automatic send; both switches default to off and are copied on clone.
+- **Every judging write invalidates the cache.** A new core that changes scores, reviews, assignments, the rubric, awards, settings or entries must call `invalidateJudgingAggregates(eventId)` after commit, and the organisation check must stay before `cachedJudgingAggregate`.
 - **Scoring maths lives in `lib/judgingScore.ts` only.** Organiser tables, the CSV and the awards picker all use `computeJudgingResultsFromReviews`.
 - **Crew are not entrants.** Submission and link cores filter `isCrew: false`.
 
@@ -152,6 +165,7 @@ A judge with fewer than 3 counted reviews (`ZSCORE_MIN_REVIEWS`) or $\sigma_j \l
 | `tests/unit/judging-assignment.test.ts`, `judging-progress.test.ts`, `judging-validators.test.ts`, `judging-dto.test.ts`, `judging-permissions.test.ts`, `judging-outbox.test.ts` | Assignment, outliers, validation, DTO privacy, JUDGE grant, emails |
 | `tests/unit/submission-actions.test.ts`, `submission-account.test.ts`, `judge-workspace.test.ts`, `hackathon-emails.test.ts`, `project-links.test.ts` | Entrant and judge surfaces |
 | `tests/integration/judging-conflict-guest-email.db.test.ts`, `hackathon-entrant-lock.db.test.ts`, `judging-audit.db.test.ts` | Conflicts by guest email (including a late conflict), entry and roster locks after judging opens, audit rows |
+| `tests/unit/judging-cache.test.ts`, `tests/integration/judging-aggregate-cache.db.test.ts` | Cache hits, the 100-project threshold, version bumps across replicas, stamps, TTL, Redis outage; every judging write reaches the next read; another organisation and judges get nothing |
 | `tests/integration/judging.db.test.ts`, `judging-core.db.test.ts`, `judging-ops.db.test.ts`, `judging-results-equivalence.db.test.ts`, `judging-normalise-next.db.test.ts`, `judging-paging.db.test.ts`, `judging-organiser-paging.db.test.ts`, `hackathon-email-toggles.db.test.ts` | Database-backed rules and concurrency |
 | `tests/e2e/judging.spec.ts`, `judging-ops.spec.ts`, `gallery.spec.ts` | Browser flows |
 

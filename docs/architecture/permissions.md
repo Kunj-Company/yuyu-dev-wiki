@@ -39,7 +39,7 @@ Some grants reach further than their name suggests, so grant them with care:
 - **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** owner/admin or `MANAGE_REGISTRATIONS` on the event. `admitWalkIn` (`lib/core/walkInEntry.ts`) re-reads the role and grant under the `Event` row lock, so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`.
 - **Per-day check-in** (**Separate check-in for each day** and **New day starts at**) is an `EDIT_DETAILS` setting (`setDailyCheckInForUser` in `lib/core/checkInDays.ts`, under the `Event` row lock, audited as `EVENT_DAILY_CHECK_IN_UPDATED`).
 - **Walk-in entry mode, places held for walk-ins and the door-station walk-in switches** change who can register and how many places are free, so they are owner/admin only (`setEntryModeForUser` and `setStationWalkInsForUser` in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
-- **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents` (`app/actions/event-groups.ts`).
+- **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents` (`app/actions/event-groups.ts`), and so do a group's short link create and regenerate (`createEventGroupShortLink`, `regenerateEventGroupShortLink` in `app/actions/shortLink.ts`, `action` rate limit, audited).
 
 ### Organisation helpers (`lib/permissions.ts`)
 
@@ -117,7 +117,7 @@ export default async function CheckInGuardLayout({ children, params }: { … }) 
 | `guardSeriesDashboard(orgSlug, seriesId)` | Series in the organisation and viewable |
 | `guardWebhookEndpoint(orgSlug, endpointId)` | Admin and the endpoint belongs to the organisation |
 
-All are wrapped in React `cache()`, so the page's own identical check is deduplicated. Pages keep their checks as defence in depth.
+All are wrapped in React `cache()`, so the page's own identical check is deduplicated. Pages keep their checks as defence in depth. Organisation analytics (`app/dashboard/[orgSlug]/analytics/layout.tsx`) uses `guardOrgRole(orgSlug, "ADMIN")`.
 
 ### Capability object (UI parity)
 
@@ -138,6 +138,18 @@ The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant,
 | Needs you (pending approvals, drafts), management links | Owner/admin |
 
 A plain `MEMBER` without a grant sees events without attendee names or numbers. Stats count only over the events the person may see, and show "—" when there are none.
+
+### Analytics
+
+| Surface | Who | Check |
+| --- | --- | --- |
+| Event Analytics tab, including page visits | Owner/admin, or `MANAGE_REGISTRATIONS` on the event | `canViewAnalytics` (the registrations capability), at page render. Counts only, never names, tokens or typed answers |
+| Series **How each date went** | Owner/admin, or `MANAGE_REGISTRATIONS` on the series | `canManageRegistrations` |
+| Organisation analytics (`/dashboard/:orgSlug/analytics`) and its sidebar link | Owner/admin | Segment layout `guardOrgRole(ADMIN)` and the page's own `requireOrgRole(ADMIN)`; every query scoped by the organisation id |
+| Organisation analytics CSV (`/api/exports/orgs/:orgSlug/analytics`) | Owner/admin | Membership role checked in the route; `orgAnalyticsExport` rate limit (20 an hour per user); audited as `ORG_ANALYTICS_EXPORTED`; an empty `404` for every refusal |
+| Super admin → Adoption, and the page visit switch | Super-admin | `requireSuperAdminMfa` in the page and in `setPageAnalyticsEnabled` |
+
+See [Analytics](/features/analytics).
 
 ### Grants and invites follow membership
 

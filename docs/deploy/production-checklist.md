@@ -48,6 +48,7 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 - [ ] If the mobile apps ship: `GOOGLE_MOBILE_CLIENT_IDS` (required for Google sign-in in the apps, entries ending in `.apps.googleusercontent.com`), `ANDROID_APP_SHA256_CERT_FINGERPRINTS` and `APPLE_APP_IDS` are set, and `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association` respond correctly
 - [ ] If Google sign-in is enabled: `https://<your host>/api/auth/callback/google` is registered with Google
 - [ ] `UV_THREADPOOL_SIZE` is 16 (set by the image and the chart; set it yourself on other runtimes)
+- [ ] If you run a modified Yuyu: `SOURCE_CODE_URL` is the `https://` address where your version's source is published (AGPL-3.0-only, section 13). Unset, the **Source code** link points at the official repository
 
 ## Build and images
 
@@ -107,6 +108,7 @@ For a first release, or any release the notes flag as risky ([Staging environmen
 - [ ] The super-admin account has enrolled authenticator MFA. Super-admin access requires a fresh TOTP step-up and is blocked until MFA is enrolled, and the server warns at each start until then
 - [ ] SMTP is saved in Super admin, Settings, the sending rate matches the provider (20 for Gmail and Google Workspace), and an environment SMTP fallback is kept in the secrets store for disaster recovery
 - [ ] Optional: Google sign-in saved in the panel. Optional: alerts webhook saved and tested
+- [ ] Page visit counting (Super admin → Settings → **Page visits**, on by default) is on or off as you intend. It sets no cookie and stores only daily totals, and the built-in privacy policy describes it; turn it off if your privacy policy or the law where you operate needs that ([Analytics](/features/analytics#page-visits))
 - [ ] High-risk organisers are required to enable authenticator MFA at `/account/security`. Google-based users are covered by your organisation's Google MFA policy
 
 ## Operating controls

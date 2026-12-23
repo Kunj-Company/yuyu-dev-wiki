@@ -2,7 +2,7 @@
 
 Yuyu has three main automated layers (Vitest unit, Vitest against PostgreSQL, Playwright), plus two manual tools for performance measurement and help-centre screenshots. Run the narrowest layer while you work, then the full set before you open a PR. CI runs all three main layers, but runs e2e only in production mode (`test:e2e:production`).
 
-At commit `b770fe66` there are 266 unit test files (`tests/unit/`), 104 PostgreSQL suites (`tests/integration/*.db.test.ts`) and 35 Playwright specs (`tests/e2e/*.spec.ts`). `docs/TESTING.md` lists what each suite covers.
+At commit `21952ef7` there are 276 unit test files (`tests/unit/`), 116 PostgreSQL suites (`tests/integration/*.db.test.ts`) and 38 Playwright specs (`tests/e2e/*.spec.ts`). `docs/TESTING.md` lists what each suite covers.
 
 ## Test layers
 
@@ -78,6 +78,8 @@ Conventions:
 2. Make every unique value (slug, email) include a random suffix. Files run one at a time against a shared database, and they must not collide with earlier runs.
 3. Clean up through the cascade root (usually `organisation`) plus the users you created.
 4. Assert on database state, not only on the action's return value.
+5. Keep each file independent of the others and of the clock, so the suites pass in any file order (`--sequence.shuffle.files`) and at any hour. The email outbox and the webhook queue are each one queue for the whole database: a test that checks what a batch claimed calls `clearOutboxQueue()` or `clearWebhookQueue()` first (`tests/helpers/queues.ts`). Tests of rules built on the rate limiter clear `REDIS_URL` and use the in-process store. Build distinct ids from one random stem with fixed, different endings.
+6. A guard against runaway work (regex backtracking, unbounded expansion, a slow encoder) measures CPU time with `cpuMs` or `cpuMsAsync` (`tests/helpers/cpuTime.ts`), not the wall clock, which also counts time a busy machine kept the process waiting. A test doing a fixed amount of heavy work sets its own timeout.
 
 ### Test database setup
 
@@ -106,7 +108,7 @@ Never point `TEST_DATABASE_URL` at `yuyu_dev`, staging or production. The suites
 
 `npm run test:e2e:production` runs `scripts/prepare-standalone.mjs`, which copies `public/` and `.next/static` into `.next/standalone`. It then sets `PLAYWRIGHT_PRODUCTION_SERVER=1`, so Playwright starts `node .next/standalone/server.js`. Run `npm run build` first.
 
-The standalone server runs with `NODE_ENV=production`, so `validateRuntimeEnvironment()` (`lib/env.ts`, called from `instrumentation.ts`) applies. Locally, use the same variables as the `env:` block of `.github/workflows/quality.yml`. That includes `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, which allows HTTP origins, non-TLS PostgreSQL and Redis, and the workflow's published throwaway secrets (two different AES keys, because reuse is refused in every mode). `webhooks.spec.ts` also needs `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`, and `legal-pages.spec.ts` needs `SUPER_ADMIN_EMAIL=legal-pages-admin@example.test` (it creates that super-admin with an authenticator for the run). CI sets `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` for this step so that each browser context gets its own client IP.
+The standalone server runs with `NODE_ENV=production`, so the startup check (`enforceRuntimeEnvironment()` in `lib/env.ts`, called from `instrumentation.ts`) applies; in the CI test mode a refusal throws instead of exiting. Locally, use the same variables as the `env:` block of `.github/workflows/quality.yml`. That includes `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, which allows HTTP origins, non-TLS PostgreSQL and Redis, and the workflow's published throwaway secrets (two different AES keys, because reuse is refused in every mode). `webhooks.spec.ts` also needs `WEBHOOKS_ALLOW_PRIVATE_TARGETS=1`, and `legal-pages.spec.ts` needs `SUPER_ADMIN_EMAIL=legal-pages-admin@example.test` (it creates that super-admin with an authenticator for the run). CI sets `TRUSTED_PROXY_IP_HEADER=cf-connecting-ip` for this step so that each browser context gets its own client IP.
 
 Use production mode for changes to security, headers, auth, tickets and public flows. Some assertions differ by mode: `teams.spec.ts` expects `no-store` only under production, because `next dev` sends its own `no-cache`.
 
@@ -161,7 +163,30 @@ The security and reliability fixes merged in December (pull requests #110 to #11
 
 Some of these read source files rather than run code (the workflow, Dockerfile, chart, migration-order and slug tests), so they are listed as guard tests above too. Treat a failure the same way: fix the change, not the test.
 
+## Tests added after the audit release
+
+Later changes merged in December 2026 came with their own suites (the analytics suites are described on [Analytics](/features/analytics#testing)):
+
+| Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) | E2E (`*.spec.ts`) |
+| --- | --- | --- | --- |
+| Registering children | `parent-child-registration`, `family-units`, `group-booking-children` (was `group-booking-others`) | `child-registration`, `family-text` | `parent-child-registration`, `group-booking-children` |
+| Event-group short links | `group-short-links` | `short-link-actions`, `short-link-resolve` | |
+| Phone numbers | `group-passes` (guardian phones from several countries) | `phone` | `phone-country-code` |
+| Mobile device token | `signin-limit-per-client`, `mobile-google-device-token` | `known-device`, `mobile-api-contract` | |
+| NUL characters | `nul-character-input` | `nul-character` | |
+| Judging aggregate cache | `judging-aggregate-cache`, `mobile-teams-judging` | `judging-cache` | |
+| Certificate mail turns | `feedback-certificate-mail-organisation` | `feedback` | |
+| Startup configuration and licence | | `env`, `production-check-script`, `source-code-link`, `legal-pages`, `hosting-credit-render` | `legal-pages` |
+| Event header day | | `event-relative-day` | |
+| Long text on pages | | `button-classes` | |
+| Event analytics | `event-analytics` | `event-analytics-depth`, `event-dashboard-overview-metrics` | |
+| Organisation analytics | `org-analytics` | `org-analytics`, `dashboard-loading-boundaries` | `dashboard-not-found` |
+| Page visits | `page-analytics`, `page-analytics-redis` (skipped without `REDIS_URL`) | `page-analytics`, `short-link-resolve`, `same-origin-guard`, `privacy-policy` | `page-visits` |
+| Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
+
 ## Flaky tests
+
+- In December 2026 (pull request #140) the suites were run repeatedly in default and shuffled file order, under a fake clock at day boundaries and under heavy load, and each failure was traced to its cause: shared queues between files, a credential id collision, mock state leaking between tests, wall-clock bounds on CPU-heavy guards and Redis-backed limiter tests. One cause was a product bug: a webhook delivery pass could claim every due row instead of 25 (see [Background jobs](/architecture/background-jobs)). The conventions above came out of it.
 
 - `tests/integration/daily-check-in-mobile.db.test.ts` used to fail at certain hours of the day. Pull request #127 anchored it on UTC days, so it passes at any hour.
 - If a suite fails once and passes on a re-run, re-run it on its own before investigating, and treat a repeatable failure as real.

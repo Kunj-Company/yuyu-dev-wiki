@@ -8,7 +8,8 @@ The one idea to keep: `RSVP.checkedInAt` still means "has come in". On a per-day
 
 | Path | Role |
 | --- | --- |
-| `lib/checkInDays.ts` | Pure day rules with no server imports, shared with the offline client: `operatingDayOf`, `eventCheckInDays`, `currentCheckInDay`, `resolveCheckInDay`, `dailyCheckInIneligibility`, `isFutureCheckInDay`, `MAX_CHECK_IN_DAYS` (31), `DEFAULT_CHECK_IN_DAY_START_MINUTE` (240) |
+| `lib/checkInDays.ts` | Pure day rules with no server imports, shared with the offline client: `operatingDayOf`, `eventCheckInDays`, `currentCheckInDay`, `resolveCheckInDay`, `dailyCheckInIneligibility`, `isFutureCheckInDay`, `eventOperatingDayRange`, `MAX_CHECK_IN_DAYS` (31), `DEFAULT_CHECK_IN_DAY_START_MINUTE` (240) |
+| `lib/eventRelativeDay.ts` | `eventRelativeDay`: the dashboard header chip ("Today · Day 2 of 3") from the same operating days |
 | `lib/checkInDayState.ts` | `deskCheckInDay`, `stationCheckInDay`, per-day times and stats, a list's entry day |
 | `lib/core/checkInDays.ts` | `setDailyCheckInForUser` (the setting), `eventDayCheckInGuard` (used by `updateEvent`) |
 | `lib/checkInMutations.ts` | `dayCheckInTx`, `dayUndoTx` behind `commitCheckInProjection(Tx)` and `commitUndoCheckInProjection(Tx)` |
@@ -33,6 +34,7 @@ The one idea to keep: `RSVP.checkedInAt` still means "has come in". On a per-day
 - **The event's days** run from Day 1, the local date the event starts on, to the operating day just before the end, each labelled like "Day 2 · Sun 7 Mar". At most 31. An event that starts before the day-start time gets no phantom Day 1 on the previous date.
 - **Eligibility.** The setting can be turned on only when the event has 2 to 31 days. An event that crosses midnight once (18:00 to 02:00) is still one day with the default day start.
 - **Today** (`currentCheckInDay`) clamps to the event: before Day 1 counts as Day 1, after the last day as the last day.
+- **The header chip.** The event overview, check-in desk and schedule headers use `eventRelativeDay`, which reads "Today" on every day of a running event, or "Today · Day 2 of 3" when it spans several operating days, with or without the per-day setting. Before the event it counts calendar days to the start, after it days since the end.
 - **Choosing a day.** `resolveCheckInDay` returns `null` for events without the setting, today when no day is requested, and refuses a day the event doesn't have ("Pick a day of this event.").
 - **No future days.** A check-in for a day after today's operating day is refused ("You can't check in for a future day."): on the desk and mobile against the current time, in offline sync against the item's scan time. Viewing, searching and undoing a day are not limited.
 

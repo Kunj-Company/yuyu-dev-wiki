@@ -2,7 +2,7 @@
 
 This page summarises the Yuyu changelog for developers: what changed in each release, which migrations and settings came with it, and what to do when you upgrade. It is a digest, not a copy. The full, authoritative text is [`CHANGELOG.md` in the Yuyu repository](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md), which follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Yuyu releases are **named by date**, not by version number: `package.json` stays at `0.1.0` and releases are not yet tagged in git. This wiki was verified against Yuyu commit `b770fe66` (2026-12-23). Anything newer in the upstream changelog is not reflected here.
+Yuyu releases are **named by date**, not by version number: `package.json` stays at `0.1.0` and releases are not yet tagged in git. This wiki was verified against Yuyu commit `21952ef7` (2026-12-24). Anything newer in the upstream changelog is not reflected here.
 
 ::: tip Reading the entries
 Bullets link to the wiki page that explains the area. Migration names are exact; the full list with lock notes is in [Operations](/deploy/operations).
@@ -12,13 +12,13 @@ Bullets link to the wiki page that explains the area. Migration names are exact;
 
 ### Unreleased: after the 2026-10-27 release
 
-Everything on `main` since the 2026-10-27 production release, up to commit `b770fe66` (2026-12-23): event groups with passes, walk-ins and fast scan, separate check-in for each day, instance branding and editable legal pages, a configurable email sending rate, and the **December 2026 security and reliability release** (server PRs #110 to #119, #127, #128, #130 and #131). It brings **16 migrations**. Read the upgrade notes below, the upstream [`CHANGELOG.md`](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md) section *[Unreleased] — after the 2026-10-27 release*, and `docs/PRODUCTION_RELEASE.md` (*Migrations after the 2026-10-27 release*) before deploying.
+Everything on `main` since the 2026-10-27 production release, up to commit `21952ef7` (2026-12-24): event groups with passes, walk-ins and fast scan, separate check-in for each day, instance branding and editable legal pages, a configurable email sending rate, the **December 2026 security and reliability release** (server PRs #110 to #119, #127, #128, #130 and #131), and the changes merged on 23 and 24 December (server PRs #132 to #157): registering children, event-group short links, the AGPL licence, and **analytics** with cookieless page visit counts. It brings **19 migrations**. Read the upgrade notes below, the upstream [`CHANGELOG.md`](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md) section *[Unreleased] — after the 2026-10-27 release*, and `docs/PRODUCTION_RELEASE.md` (*Migrations after the 2026-10-27 release*) before deploying.
 
 ::: warning This release refuses to start on weak settings
 - **Secrets**: a production server and `npm run production:check` refuse any of the five application secrets when it is a published placeholder, predictable, or equal to another secret (`scripts/production-secret-rules.mjs`). If `MFA_ENCRYPTION_KEY` equals `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, change the Server Actions key, not the MFA key. Rotating `AUTH_SECRET` signs everyone out.
 - **Database TLS**: a remote `DATABASE_URL` needs `sslmode=require&sslaccept=strict` (plus `sslcert=` for a private CA). `verify-ca`, `verify-full` and repeated TLS or `host` parameters are refused. `DATABASE_TLS_ALLOW_UNVERIFIED=1` is a warned opt-out.
 - **Everyone is signed out once** at deploy: web sessions became server-side rows and the HTTPS cookie is now `__Host-yuyu.session-token.v2`.
-- **Run the migration step outside doors-open hours**: `npm run db:deploy` applies all 16 migrations together, and several hold ACCESS EXCLUSIVE locks until they commit on tables that registration and check-in use: `20261222000000_event_groups` (`Event`), `20261223000000_group_passes` (`RSVP`), `20261225000000_daily_check_in` (`Event`, `CheckInEvent`, `CheckInList`), `20261230000000_walk_in_entry` (`Event`, `RSVP`) and `20270103000500_outbox_organisation` (`RSVP`).
+- **Run the migration step outside doors-open hours**: `npm run db:deploy` applies all 19 migrations together, and several hold ACCESS EXCLUSIVE locks until they commit on tables that registration and check-in use: `20261222000000_event_groups` (`Event`), `20261223000000_group_passes` (`RSVP`), `20261225000000_daily_check_in` (`Event`, `CheckInEvent`, `CheckInList`), `20261230000000_walk_in_entry` (`Event`, `RSVP`), `20270103000500_outbox_organisation` (`RSVP`) and `20270104000000_parent_child_registration` (`Event`, `EventGroup`, `Pass`, `RSVP`).
 :::
 
 #### Added
@@ -31,10 +31,22 @@ Everything on `main` since the 2026-10-27 production release, up to commit `b770
 - **Remove personal details after an event group** (`lib/core/groupPersonalData.ts`): once a group has ended, owners and admins delete minor flags, guardian details, consent records and group answers, keeping attendance.
 - **Separate check-in for each day** of a multi-day event (`docs/DAILY_CHECK_IN.md`, `lib/checkInDays.ts`): `RsvpDayCheckIn` rows, per-day undo, a day picker at the desk, and per-day data in exports, the machine API, webhooks (`day` on `checkin.created` and `checkin.undone`, for per-day events only) and the mobile API.
 - **Instance branding and home page**, **privacy page settings**, **editable legal pages** (`/super-admin/settings/legal`, a small Markdown subset in `lib/legalMarkup.ts` that never renders raw HTML) and a **configurable hosting credit**. See [Super admin](/features/super-admin).
-- **Mobile API contracts 1.1.0 to 1.5.0**, all additive: per-day check-in (1.1.0), `notAtMainEntryToday` (1.2.0), `event.eventGroup` (1.3.0), hashed roster codes `ticketTokenHash` and `passScanCodeHash` with the raw values deprecated (1.4.0), and an optional `Idempotency-Key` on broadcasts (1.5.0). See [Mobile API](/api/mobile-api) and [Extend the APIs](/guides/extend-the-apis).
+- **Mobile API contracts 1.1.0 to 1.6.0**, all additive: per-day check-in (1.1.0), `notAtMainEntryToday` (1.2.0), `event.eventGroup` (1.3.0), hashed roster codes `ticketTokenHash` and `passScanCodeHash` with the raw values deprecated (1.4.0), an optional `Idempotency-Key` on broadcasts (1.5.0), and a known-device `deviceToken` sent back as `X-Yuyu-Device-Token` on password sign-in (1.6.0). See [Mobile API](/api/mobile-api) and [Extend the APIs](/guides/extend-the-apis).
+
+- **Registering children** (#147, #150): with **Allow registering children** on (per event or group, off by default, 1 to 10 children), a parent registers their own children in the same form. Each child gets their own registration (attendee key `child:<parentRsvpId>:<n>`) or pass, and a parent and children are one family (`lib/familyUnits.ts`): never split at registration, moved off the waitlist, approved and cancelled together. **Me and others** is no longer offered for new group bookings, and the group page is form first. Group questions are asked of children only with **Also ask children**. See [Registration and RSVP](/features/registration-and-rsvp#registering-children) and [Event groups](/features/event-groups).
+- **Short links for event groups** (#149): created, copied and regenerated on the group's dashboard page, in the same namespace as event codes, redirecting only while the group is published. Audited as `EVENT_GROUP_SHORT_LINK_CREATED` / `_REGENERATED`. See [Event groups](/features/event-groups#short-links).
+- **Deeper event Analytics tab** (#152): **At the door** (check-ins per time window, how people got in, each day on per-day events), check-in list progress, attendance replies against the door, team counts and choice-answer counts, plus **How each date went** on a series page. Counts only, from existing data (`lib/eventDashboard/analytics.ts`). See [Analytics](/features/analytics#event-analytics-tab).
+- **Organisation analytics** (#153) at `/dashboard/:orgSlug/analytics` for owners and admins: key numbers, guests over time, people who come back and every event for a chosen period, with an audited CSV download (`GET /api/exports/orgs/:orgSlug/analytics`, `orgAnalyticsExport` 20 an hour per user, `ORG_ANALYTICS_EXPORTED`). See [Analytics](/features/analytics#organisation-analytics).
+- **Cookieless page visit counts** (#155) for live event pages and programmes: `PageVisitBeacon` posts to `POST /api/visits`, counters go to Redis (`yuyu:pa:*`) and the scheduler flushes them into `EventPageDailyStat` and `EventTrafficSource` every minute. Short-link visits and registrations made during a visit are credited to the visit's source. A **Page visits** card on both dashboards, and a super-admin switch (on by default, `PAGE_ANALYTICS_SETTING_UPDATED`). See [Analytics](/features/analytics#page-visits).
+- **Super-admin Adoption page** (#154, #157) at `/super-admin/adoption`: which features organisations use (page visits included), active organisers, app users and whether page visit counting is on, counted from existing tables (`lib/featureAdoption.ts`). See [Super admin](/features/super-admin).
 
 #### Changed
 
+- **Licensed under AGPL-3.0-only** (#133): `LICENSE`, a **Source code** link in the site and event footers and the dashboard account menu, pointing at the optional runtime variable `SOURCE_CODE_URL` (default: the official repository). The built-in terms name the licence, the default email footer says Yuyu is free software, and images ship `/app/LICENSE`. The event footer also credits the author (#151). See [Fork and customise](/build/fork-and-customise) and [Branding and legal pages](/features/instance-branding-and-legal).
+- **Phone numbers from any country** (#148): a searchable country-code picker on every phone field; only `+91` numbers get a format rule, others are checked for 4 to 15 digits (`lib/phone.ts`).
+- **The built-in privacy policy** describes page visit counts and the tab-only storage used to credit registrations (dated 24 December 2026).
+- **Certificate links by email** take their organisation's turn in the outbox, and are limited to 3 a day per address and event (`certificateMail`), with none while an earlier link from the last day is unclaimed (#138).
+- **Organiser judging aggregates are cached per event** for large hackathons (`lib/judgingCache.ts`, #139). See [Hackathon judging](/features/hackathon-judging).
 - **Rate limits for busy venue networks**: public sign-ups allow 100 a minute per client address (`rsvpIp`) and 10 per mailbox (`rsvpEmail`). Check-in desks are limited per signed-in operator (`checkinUser`) and PIN stations per unlocked device (`checkinStation`), not per venue address. `proxy.ts` gives verified sessions and stations their own buckets (`lib/rateLimitIdentity.ts`).
 - **Email sending rate** is configurable (**Super admin → Settings → SMTP**, else `EMAIL_SEND_RATE_PER_MINUTE`, else 20, at most 600) and shared by every replica through Redis. Each pass uses one pooled SMTP connection. Account email (password reset, verification, invitations) goes first, and everything else takes turns between organisations (`DeliveryTurn`). See [Email and broadcasts](/features/email-and-broadcasts) and [Add an email](/guides/add-an-email).
 - **The PIN door station** works at any time while it is on, keeps a device unlocked for 24 hours, and turns itself off 7 days after the event ends (`isStationExpired`).
@@ -60,6 +72,10 @@ The December 2026 audit release. Each item describes the behaviour; the upstream
 
 - **Capacity and waitlist around walk-ins** (`lib/eventPlaces.ts`): saving an event after an audited override no longer fails, held walk-in places can't swallow online capacity, and the waitlist moves only when a place is really free.
 - **Control characters in request targets**: the proxy answers `400` when the decoded path contains a control character or a query parameter contains a NUL byte, instead of a server error from PostgreSQL.
+- **NUL characters in text inputs** are refused at validation: boundary schemas import `z` from `@/lib/zod`, which rejects them (#136).
+- **A refused production configuration stops the server** (#144): the startup check logs every problem in one `Invalid production environment configuration (N problems)` message and exits with status 1, and `npm run production:check` lists every problem in one run. See [Docker](/deploy/docker#if-the-new-release-refuses-to-start).
+- **"Today" on a running multi-day event**: the dashboard header reads "Today · Day 2 of 3" instead of "Yesterday" (`lib/eventRelativeDay.ts`, #144).
+- **One webhook batch per pass**: a delivery pass claims at most 25 due rows, as intended (#140). See [Background jobs](/architecture/background-jobs).
 
 New migrations, additive except `20270103000700_org_invite_token_hash`, which hashes the stored organisation invite tokens:
 
@@ -81,6 +97,9 @@ New migrations, additive except `20270103000700_org_invite_token_hash`, which ha
 | `20270103000700_org_invite_token_hash` | `OrganisationInvite.tokenHash` (hashes stored tokens) and `EventCollaborator.updatedAt` |
 | `20270103000800_feedback_certificate_rules` | `EventFeedbackForm.certificateRequiresCheckIn` |
 | `20270103000900_series_schedule_delay_occurrence` | `EventScheduleItem.delayInstanceId` |
+| `20270104000000_parent_child_registration` | Children settings on `Event` and `EventGroup`, `Pass.age` and `Pass.isChild`, `RSVP.guardianRsvpId` and the guardian consent columns (ACCESS EXCLUSIVE on `Event`, `EventGroup`, `Pass` and `RSVP` until commit) |
+| `20270105000000_event_group_short_code` | `EventGroup.shortCode` and its unique index |
+| `20270110000000_page_analytics` | `EventPageDailyStat`, `EventTrafficSource` and `InstanceSetting.pageAnalyticsEnabled` (new tables, brief locks, no enum values) |
 
 Several of these are dated in the future, which is why CI now checks migration order. See [Change the schema](/guides/change-the-schema).
 
@@ -95,6 +114,10 @@ Several of these are dated in the future, which is why CI now checks migration o
 7. **After deploying**: run `node scripts/clear-invalid-upload-urls.mjs` (then with `--apply`), give the storage credentials delete permission (retention now deletes unused uploads), and enrol the super-admin in an authenticator if the new warning appears.
 8. **Mobile apps**: guest registrations return `rsvpId: ""` and `ticketToken: null` (the ticket is emailed), invite-only feedback needs the bearer token, and the raw roster codes deprecated in 1.4.0 will be removed once the Android app matches hashes.
 9. **Tell organisers and users** that everyone signs in again once, that guests see "Check your email." instead of their ticket, and the other behaviour changes listed in the upstream upgrade notes.
+10. **Source code link**: if you run a modified Yuyu, set `SOURCE_CODE_URL` to the `https://` address of your version's source (AGPL-3.0-only, section 13). A restart is enough; no rebuild. See [Configuration](/reference/configuration).
+11. **Page visits** are counted from the first request after the deploy, without cookies, and the built-in privacy policy now describes them. If your instance must not count visits, turn off Super admin → Settings → **Page visits** straight after deploying. An image-only rollback past `20270110000000_page_analytics` is safe; visits are not counted while the older image runs. See [Operations](/deploy/operations#migrations-in-order).
+
+The upstream `CHANGELOG.md` covers the analytics changes (added by #156); at `21952ef7` it has no entry for #136, #139 and #140, which are taken from their pull requests.
 
 ### Unreleased: production release 2026-10-27
 
@@ -259,7 +282,8 @@ Notable changes to this wiki itself, newest first. `git log` in the wiki reposit
 
 | Date | Commit | Change |
 | --- | --- | --- |
-| 2026-12-23 | (this update) | Re-verified the get-started pages, guides, changelog and roadmap against Yuyu `b770fe66`: event groups, per-day check-in and the December 2026 security release |
+| 2026-12-24 | (this update) | Re-verified the wiki against Yuyu `21952ef7`: a new [Analytics](/features/analytics) page (event, organisation, page visits, Adoption), registering children, event-group short links, the licence, mobile contract 1.6.0 and the other changes merged on 23 and 24 December |
+| 2026-12-23 | `69eebc1` | Re-verified the get-started pages, guides, changelog and roadmap against Yuyu `b770fe66`: event groups, per-day check-in and the December 2026 security release |
 | 2026-11-17 | `184be2e`, `ab1dc7a`, `82c216e`, `2f45f4b` | Deployed on Cloudflare as static assets and removed the GitHub Pages workflow |
 | 2026-11-17 | `f707885` | Recorded the decisions made while building the wiki (`DECISIONS.md`) |
 | 2026-11-17 | `ac6d2ca` | Added the changelog, feature list, roadmap, contributors and alpha app downloads |

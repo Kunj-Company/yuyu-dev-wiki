@@ -8,7 +8,7 @@ If you only need to read events or rosters for one organisation from a server, y
 
 | File in the Yuyu repository | Use |
 | --- | --- |
-| `docs/mobile-api.openapi.yaml` | OpenAPI 3.1. Authoritative for paths, bodies and response schemas. `info.version` is `1.5.0`, with the version history at the top of the file, and the server is `{baseUrl}` |
+| `docs/mobile-api.openapi.yaml` | OpenAPI 3.1. Authoritative for paths, bodies and response schemas. `info.version` is `1.6.0`, with the version history at the top of the file, and the server is `{baseUrl}` |
 | `docs/mobile-api-fixtures/*.json` | One example response per shape, all with the real envelope |
 | `docs/MOBILE_API.md` | Prose companion: per-endpoint behaviour, refusals, app links |
 | `tests/unit/mobile-api-contract.test.ts` | Fails if the spec, fixtures, server schemas and routes disagree, so the spec and fixtures are a reliable source of truth |
@@ -227,6 +227,7 @@ Every change since 1.0.0 is additive or keeps the old response shape, so an old 
 | Send the bearer on the feedback form and on `POST /api/feedback` | Invite-only events now require it, and certificates come back at once only for the signed-in person's own registration |
 | Match offline scans against `ticketTokenHash` and `passScanCodeHash` | The raw roster tokens are deprecated and will be removed after the Android release that matches hashes |
 | Send an `Idempotency-Key` on broadcasts | A retried send no longer emails the audience twice |
+| Store the session's `deviceToken` per account and send it as `X-Yuyu-Device-Token` on password sign-in (1.6.0) | Attempts on the account from many other addresses can then no longer pause its owner's sign-in in your app. Keep it across sign-out, replace it when a new one arrives, never log it |
 | Keep exactly one refresh in flight, and treat a refused refresh as the end of the session | Reuse of any old refresh token now revokes the session, and sessions end 180 days after sign-in |
 | Link `event.eventGroup.url`, show `notAtMainEntryToday`, and support `day` on per-day events | Event groups and per-day check-in (1.1.0 to 1.3.0) |
 | Treat a door-station `401` for an unknown or switched-off station as access lost | The station now answers those exactly like a wrong PIN |

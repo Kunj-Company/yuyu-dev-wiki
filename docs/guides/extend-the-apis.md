@@ -10,7 +10,7 @@ Add an endpoint to one of Yuyu's two HTTP APIs without weakening tenant isolatio
 | Authorisation | Explicit scopes (`lib/api/v1/scopes.ts`) | The user's own org role and event grants, re-checked by `lib/core/*` |
 | Wrapper | `handleMachineApiRequest` (`lib/api/v1/handler.ts`) | `authedMobileRoute` / `eventRoute` / `mobileRoute` (`lib/mobile/route.ts`, `lib/mobile/eventRoute.ts`) |
 | DTOs | `lib/api/v1/schemas.ts` | `lib/mobile/schemas.ts` |
-| Contract | `docs/API.md` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml` (version `1.5.0`, with its history in `info.description`), `docs/mobile-api-fixtures/` |
+| Contract | `docs/API.md` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml` (version `1.6.0`, with its history in `info.description`), `docs/mobile-api-fixtures/` |
 | Rate limits | Per client `"apiRead"` in the handler, under the proxy's `"global"` | Proxy `"globalVerified"` per access-token digest under the per-address `"verifiedIp"` ceiling, then the per-user `"mobileApi"` in the route |
 | Contract tests | `tests/unit/api-contracts.test.ts`, `tests/unit/api-handler.test.ts`, `tests/integration/api-v1.db.test.ts` | `tests/unit/mobile-api-contract.test.ts`, `tests/unit/mobile-dto.test.ts`, `tests/integration/mobile-api.db.test.ts` |
 
@@ -210,6 +210,7 @@ Each contract change so far has raised `info.version` in `docs/mobile-api.openap
 | 1.3.0 | Optional `event.eventGroup` (`EventGroupLink`) on the public event |
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` on offline roster rows; raw codes deprecated there |
 | 1.5.0 | Optional `Idempotency-Key` header on `POST …/broadcasts` |
+| 1.6.0 | Optional `Session.deviceToken` and an optional `X-Yuyu-Device-Token` header on `POST /auth/login`. A header, not a body field, so a server rolled back below 1.6.0 ignores it instead of refusing an unknown field in the strict login body |
 
 Follow the same pattern: keep new response fields optional and absent where they don't apply, accept new request fields and headers as optional, and when a field is replaced, deprecate it and keep sending it until the apps have moved (as 1.4.0 does for the raw roster codes). In `docs/MOBILE_API.md`, label the section with the version (for example "Roster token hashes (contract 1.4.0)"). The Android repository keeps its own copy of the contract in its `docs/`, which has to be brought up to date when the app adopts a new version.
 

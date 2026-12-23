@@ -8,7 +8,7 @@ Yuyu is a self-hosted, multi-tenant platform for creating, running and following
 | --- | --- | --- |
 | Events | Public, hidden-link, invite-only and approval-required events, RRULE series, event groups (one-off events grouped as main entry or activities, such as the days and workshops of a conference), short links, embeds, Discover | [Events and websites](/features/events-and-websites) |
 | Event websites | Programme tracks, speakers, venues, sponsors, FAQs, resources | [Events and websites](/features/events-and-websites) |
-| Registration | Custom forms, capacity, waitlist, approvals, manual attendance confirmation, event-group bookings with one pass per person (including registering others and minors with guardian details) | [Registration and RSVP](/features/registration-and-rsvp) |
+| Registration | Custom forms, capacity, waitlist, approvals, manual attendance confirmation, parents registering their own children, event-group bookings with one pass per person (including children and minors with guardian details) | [Registration and RSVP](/features/registration-and-rsvp) |
 | Tickets and check-in | QR tickets and group passes with live check-in over SSE, offline desk, PIN door stations, custom check-in lists, separate check-in for each day, walk-ins, fast scan, badges | [Tickets and check-in](/features/tickets-and-check-in) |
 | Teams and hackathons | Team registration measured in capacity units, submissions, rubric judging, awards, results | [Teams](/features/teams), [Hackathon judging](/features/hackathon-judging) |
 | Crew | Crew tickets that never take a guest's place | [Crew](/features/crew) |

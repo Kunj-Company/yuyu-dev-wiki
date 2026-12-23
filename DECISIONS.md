@@ -2,6 +2,18 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-24
+
+### Re-verify the wiki against Yuyu `21952ef7` and document analytics on one page
+
+- **Decision:** The wiki moves from Yuyu `b770fe66` to `21952ef7` (server `main` on 2026-12-24), which adds server PRs #132 to #157: the analytics work (#152 deeper event Analytics tab, #153 organisation analytics, #154 and #157 the super-admin Adoption page, #155 cookieless page visit counting), registering children (#147, #150), event-group short links (#149), the AGPL-3.0-only licence and **Source code** link (#133), mobile contract 1.6.0 with the known-device token (#132), phone numbers from any country (#148), the startup check that exits on a refused configuration (#144), and smaller fixes (#136, #138, #139, #140, #151). The non-design pages, the changelog, the roadmap, `SOURCE_COMMIT`, the README and the "About these docs" note were updated on one branch; the design section and the component library were updated separately (#7) against `d9ad9729`; no component changed between the two commits.
+- **One Analytics page:** event analytics, organisation analytics, page visits and the Adoption page are documented together on `/features/analytics`, because they share loaders, permissions (counts only, `canViewAnalytics` or owner/admin) and the page visit card. Other pages (super admin, registration, events, data model, background jobs, permissions, operations, references) carry short entries that link to it.
+- **Why:** page visits are the first feature that collects something new about visitors, so developers need the privacy rules (no cookie, no stored address or user agent, a daily salt that never reaches PostgreSQL, the same empty `204` for every request) in one place, with the Redis keys, the flush, the migration and the rollback note beside them.
+- **Analytics stay out of the component library.** The analytics cards (`AnalyticsSections`, `OrgAnalyticsSections`, `PageVisitsCard`) and the Adoption page are page-specific server components that load their own data, so they are not gallery entries. They are documented as patterns in `docs/design/patterns.md` instead.
+- **Roadmap:** the card "Cross-event and organisation analytics" was replaced by "Organisation analytics in the machine and mobile APIs", the item Yuyu's `docs/FUTURE_PHASES.md` lists in its place.
+- **Changelog sources:** at `21952ef7` the upstream `CHANGELOG.md` covers the analytics PRs (added by #156) but has no entries for #136, #139 and #140. The wiki's digest takes those from their pull requests, and says so.
+- **Yuyu disagrees with itself once:** the #147 pull request description says children get a copy of the parent's answers, but the merged code, `docs/FEATURES.md` and `CHANGELOG.md` say children answer no custom questions. The wiki follows the code.
+
 ## 2026-12-23
 
 ### Re-verify the wiki against Yuyu `b770fe66` after the December security release

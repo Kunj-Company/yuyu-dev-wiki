@@ -11,7 +11,7 @@ These apps are **alpha builds and are not stable**. They can crash, behave in un
 - A running Yuyu server that you can reach from the phone. The app asks for the server's address when you open it, and there is no default server. See [Deploy Yuyu](/deploy/overview) or [Local setup](/start/local-setup).
 - A server version that supports the [mobile API](/api/mobile-api). The apps and the server change together, so an older or newer server may not work with a given build.
 
-`Yuyu 0.1.0` predates the server's December 2026 security release and contract versions 1.1.0 to 1.5.0. Because the contract only adds things, it still works against a current server, but without the newer behaviour: for example, registering in the app without signing in no longer returns a ticket, which now arrives only by email, and that build's wording does not say so. The **Latest build** includes the app's update to contract 1.5.0, with the "Check your email" answer and the feedback changes. See [What the apps have not caught up with](/build/mobile-apps#what-the-apps-have-not-caught-up-with).
+`Yuyu 0.1.0` predates the server's December 2026 security release and contract versions 1.1.0 to 1.6.0. Because the contract only adds things, it still works against a current server, but without the newer behaviour: for example, registering in the app without signing in no longer returns a ticket, which now arrives only by email, and that build's wording does not say so. The **Latest build** includes the app's update to contract 1.5.0, with the "Check your email" answer and the feedback changes. See [What the apps have not caught up with](/build/mobile-apps#what-the-apps-have-not-caught-up-with).
 
 ## Android
 

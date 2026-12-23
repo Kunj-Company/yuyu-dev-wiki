@@ -1,6 +1,6 @@
 # Background jobs
 
-Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
+Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit counters into PostgreSQL and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
 
 ## Key files
 
@@ -16,6 +16,7 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
+| `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource` |
 | `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
 
@@ -37,6 +38,8 @@ sequenceDiagram
   S->>O: drainOutbox over one pooled SMTP connection
   S->>R: take one send from this minute's allowance per claimed message
   S->>DB: purgeExpiredOperationalData
+  S->>R: flushPageAnalytics takes each pending event-day once
+  S->>DB: add page visit counts (never fails the pass)
   S->>DB: recordOutboxSchedulerSuccess or Failure
   WT->>W: runWebhookPass, up to 25, 5 at a time (never fails the email pass)
 ```
@@ -59,7 +62,7 @@ sequenceDiagram
 **Which message goes next.** `dueMessages` orders due `PENDING` rows like this:
 
 1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`). A burst of sign-up confirmations never delays someone signing in.
-2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for guests' own sign-up confirmations and `registration-sign-in` notices, 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
+2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices and `feedback-certificate` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
 3. **Rows are ordered by turn, then tier, then the organisation served least recently** (`DeliveryTurn`, queue `email`), then age. So every organisation's first message goes before anyone's second, and within one turn a transactional message from a recently served organisation still goes before a bulk message from one served less recently. Least-recently-served decides only between messages of the same turn and tier, which is how every organisation is still reached within a few batches when there are more than one batch holds.
 
 One organisation's backlog, such as a flood of anonymous sign-ups to one public event or a large broadcast, therefore only delays that organisation's own mail.
@@ -83,7 +86,7 @@ Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry 
 
 ### Webhook delivery
 
-`deliverWebhookBatch()` claims up to 25 `PENDING` rows whose `nextAttemptAt` is due, with `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED)`, and finishes each under its `lockedAt` lease, 5 at a time. Like email, the claim **takes turns between organisations**: every organisation's oldest due row, then every one's second, with the organisation served least recently first (`DeliveryTurn`, queue `webhook`). One organisation's backlog or slow receiver cannot hold back another's deliveries.
+`deliverWebhookBatch()` claims up to 25 `PENDING` rows whose `nextAttemptAt` is due, picking them with `FOR UPDATE SKIP LOCKED` in a `MATERIALIZED` CTE that the `UPDATE` joins (as an `IN (subquery)`, PostgreSQL could re-run the locking subquery per row and claim every due row in one pass), and finishes each under its `lockedAt` lease, 5 at a time. Like email, the claim **takes turns between organisations**: every organisation's oldest due row, then every one's second, with the organisation served least recently first (`DeliveryTurn`, queue `webhook`). One organisation's backlog or slow receiver cannot hold back another's deliveries.
 
 - Requests time out after 10 seconds (`WEBHOOK_TIMEOUT_MS`).
 - A 2xx answer slower than 5 seconds (`WEBHOOK_SLOW_SUCCESS_MS`, measured after the request was sent) is kept as delivered and not retried, but the log marks it "Slow reply" and it counts as a failure towards automatic disabling.
@@ -112,9 +115,13 @@ After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing 
 
 Retention never deletes business or audit data.
 
+### Page visit flush
+
+After retention, every pass calls `flushPageAnalytics()` (`lib/pageAnalytics/flush.ts`). It takes up to 200 event-days at a time from the counter store (Redis keys under `yuyu:pa:`, or an in-process map without Redis), up to 2,000 per pass, and upserts each into `EventPageDailyStat` and `EventTrafficSource` in one transaction, only while the event still exists. Taking an event-day removes it from the store, so replicas flushing at the same time add each count exactly once; a failed write puts that event-day back, and the pass takes no further batch. Past 50 sources for one event and day, new ones go to `other`. It never throws, so it never fails the email pass. Counters expire after 3 days, so a scheduler that stops for longer loses only the visits of that time. See [Analytics](/features/analytics#counters-and-the-flush).
+
 ### External trigger
 
-`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged }` with `private, no-store`. A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
+`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged, pageVisits }` with `private, no-store` (`pageVisits` is `{ eventDays, views, failed }`). A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
 
 ## Invariants
 
@@ -126,7 +133,7 @@ Retention never deletes business or audit data.
 - **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`. Kinds that let someone into an account belong in `ACCOUNT_OUTBOX_KINDS`.**
 - **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_0`** (or its successor). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
 - **Hackathon emails and attendance confirmation are never sent automatically.** The scheduler knows nothing about attendance checks, and an integration test asserts that running it creates none.
-- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery.
+- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery. The page visit flush never fails the pass either.
 - **Change the send rate through the setting**, not by editing the drain loop. Gmail and Google Workspace refuse logins when mail is sent too fast with one login per message (`docs/DECISIONS.md`, 2026-11-03); the pooled connection is what makes higher rates possible.
 
 ## Making changes

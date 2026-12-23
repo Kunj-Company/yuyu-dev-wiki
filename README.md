@@ -40,7 +40,7 @@ docs/
 
 - To add a page, create `docs/<section>/<slug>.md`. Then add it to the matching list at the top of `docs/.vitepress/config.mts`.
 - Link between pages with absolute paths and no extension, for example `[Mutation cores](/architecture/mutation-cores)`. `npm run build` fails on a dead link (except `/library`, which `ignoreDeadLinks` excludes).
-- Every claim must match the Yuyu source. The wiki was verified against commit `b770fe66` (December 2026; first against `b223291`). When you re-verify against a newer commit, update `SOURCE_COMMIT` in `docs/.vitepress/config.mts` (it feeds the home page version card), update the commit in the "About these docs" note in `docs/start/codebase-tour.md`, and re-run `npm run library:sync`.
+- Every claim must match the Yuyu source. The wiki was verified against commit `21952ef7` (24 December 2026; earlier against `b770fe66`, and first against `b223291`). When you re-verify against a newer commit, update `SOURCE_COMMIT` in `docs/.vitepress/config.mts` (it feeds the home page version card), update the commit in the "About these docs" note in `docs/start/codebase-tour.md`, and re-run `npm run library:sync`.
 - Contributors: run `npm run contributors` to refresh `contributors.json` from GitHub. It needs `GITHUB_TOKEN` or a `gh auth login` session, because some repositories are private.
 - Roadmap: move a card between columns, or remove it once the feature ships, by editing `docs/.vitepress/theme/roadmap.json`.
 - Mermaid is strict about syntax, and a parse error shows an error box instead of the diagram. In sequence diagrams, avoid `;` and `#` in message text. In flowcharts, quote labels that contain brackets or punctuation (`A["label (x)"]`).
@@ -48,7 +48,7 @@ docs/
 
 ## Component library
 
-`/library/` is a live gallery of every reusable Yuyu component (59 pages, about 146 runnable examples). It is a separate Vite + React + Tailwind 4 app in `library/`, so its CSS cannot leak into the VitePress theme. `npm run build` builds it into `docs/public/library/` (git-ignored) before VitePress runs.
+`/library/` is a live gallery of every reusable Yuyu component (59 pages, about 149 runnable examples). It is a separate Vite + React + Tailwind 4 app in `library/`, so its CSS cannot leak into the VitePress theme. `npm run build` builds it into `docs/public/library/` (git-ignored) before VitePress runs.
 
 ```bash
 npm run dev:library        # gallery with hot reload at http://localhost:5174

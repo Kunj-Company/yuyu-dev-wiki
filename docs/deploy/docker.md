@@ -133,7 +133,7 @@ From the trusted checkout:
 node --env-file=/secure/path/yuyu.env scripts/check-production-env.mjs
 ```
 
-It prints `Production environment preflight passed.` or the first failure. It checks the required list, secret lengths, key shapes and the [secret rules](/reference/configuration#secret-rules), the HTTPS origins, the database TLS settings, `rediss://`, an HTTPS `S3_ENDPOINT`, paired S3 keys, SMTP credentials, the proxy header and `TRUSTED_PROXY_HOPS`, and the `GOOGLE_MOBILE_CLIENT_IDS` format. It refuses the CI test mode unless run with `--allow-insecure-test-mode`. It notes when no SMTP fallback exists and when a Google client is set without `GOOGLE_MOBILE_CLIENT_IDS`. It cannot see the database.
+It prints `Production environment preflight passed.`, or `Production environment preflight failed (N problems):` with one line per problem, so one run shows everything to fix. It checks the required list, secret lengths, key shapes and the [secret rules](/reference/configuration#secret-rules), the HTTPS origins, the database TLS settings, `rediss://`, an HTTPS `S3_ENDPOINT`, paired S3 keys, SMTP credentials, the proxy header and `TRUSTED_PROXY_HOPS`, and the `GOOGLE_MOBILE_CLIENT_IDS` format. It refuses the CI test mode unless run with `--allow-insecure-test-mode`. It notes when no SMTP fallback exists and when a Google client is set without `GOOGLE_MOBILE_CLIENT_IDS`. It cannot see the database.
 
 ## 4. Back up, then migrate
 
@@ -235,6 +235,14 @@ Use this order for every release:
 9. Remove `yuyu-previous` only when the new release is healthy.
 
 Stopping the old container before starting the new one gives a short outage but means the two releases never run side by side. That matters when a release's notes forbid overlap: the older release's outbox worker marks email kinds it does not know as `FAILED`.
+
+### If the new release refuses to start
+
+A production server checks its configuration when it starts (`lib/env.ts`, the same rules as the preflight). When the check fails, the process prints one `Invalid production environment configuration (N problems)` message listing every problem, naming variables but never their values, and exits with status 1. With `--restart unless-stopped` the container restarts in a loop and `/api/health` does not answer, so the failure is visible to `docker ps`, restart policies and probes instead of the container sitting "Up" and answering 500.
+
+1. Read the whole list: `docker logs yuyu 2>&1 | grep -A20 "Invalid production environment"`.
+2. Fix every item in the environment file. The preflight from a checkout of the same commit lists the same problems without starting a server.
+3. Start the container again. Meanwhile you can bring back `yuyu-previous` (`docker stop yuyu && docker start yuyu-previous`) if the migrations you ran are safe for the previous release (see the rollback notes in `docs/PRODUCTION_RELEASE.md`).
 
 ### Roll back the container
 

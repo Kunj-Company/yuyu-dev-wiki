@@ -123,21 +123,25 @@ An event group puts several one-off events (the days and workshops of a conferen
 `Event.shortCode` is an optional unique 7-character code served at `/:code`. `generateShortCode` uses `crypto.randomInt` and guarantees at least one uppercase letter, so a code can never equal an organisation slug (always lowercase).
 
 - `createEventShortLink` is idempotent: it writes with `updateMany({ where: { shortCode: null } })` so concurrent creates cannot overwrite each other, retries on a `P2002` collision, and returns the winner's code. `regenerateEventShortLink` overwrites unconditionally, retiring the old code. Both are owner/admin only (`canManageEvents`) and audited (`EVENT_SHORT_LINK_CREATED` / `_REGENERATED`; `regenerateEventShortLink` writes `_CREATED` when the event had no code yet and `_REGENERATED` otherwise).
-- Resolution happens in `app/[orgSlug]/layout.tsx` and `page.tsx` when no organisation matches the segment. `resolveShortLinkSegment` checks the shape, applies the `shortLink` rate limit (30/min per IP) and calls `resolveShortCode`, which returns a path only for a `PUBLISHED` event with a released page. Malformed, unknown, unreleased and rate-limited lookups all return `null`, which renders the same 404 as an unknown organisation. Audience rules (invite-only, approval) are left to the destination page.
+- Resolution happens in `app/[orgSlug]/layout.tsx` and `page.tsx` when no organisation matches the segment. `resolveShortLinkSegment` checks the shape, applies the `shortLink` rate limit (30/min per IP) and calls `resolveShortCode`, which returns a path only for a `PUBLISHED` event with a released page, or for a published [event group](/features/event-groups#short-links) (`resolveShortLinkTarget` checks events first, then `EventGroup.shortCode`). Malformed, unknown, unreleased and rate-limited lookups all return `null`, which renders the same 404 as an unknown organisation. Audience rules (invite-only, approval) are left to the destination page.
+- Event groups have their own codes (`createEventGroupShortLink`, `regenerateEventGroupShortLink`) in the same namespace: the actions never give a group a code an event uses, or the reverse.
+- When an event code resolves, `resolveShortLinkSegment` counts a short-link visit after the redirect is sent (`recordShortLinkVisit` in `after()`, best effort, skipped for Do Not Track, Global Privacy Control, crawlers and when counting is off). Group codes are not counted. See [Analytics](/features/analytics#page-visits).
 
 ### Embed, discovery and public pages
 
 `/embed/:orgSlug/:eventSlug` renders the canonical event page component plus a credit, so it inherits every access check. `proxy.ts` builds `frame-ancestors` from `ALLOWED_EMBED_ORIGINS`; `lib/env.ts` rejects entries that are not exact HTTPS origins without paths.
 
+**Page visits.** The live event page and its `/schedule` page render `PageVisitBeacon` when the event is published with a released website and the viewer is not previewing (organisers who can edit the event preview it, so they are not counted). The beacon posts one cookieless view to `POST /api/visits`; see [Analytics](/features/analytics#page-visits).
+
 `/discover`, `/search` and `GET /api/search` list only events that pass `isDiscoverableEvent`. `shouldIndexPublicEvent` uses the same rule for crawler indexing.
 
 ### Event dashboard
 
-`/dashboard/:orgSlug/event/:eventId` has the tabs Overview, Guests, Event page, Emails, Check-in, Judging, Feedback, Analytics and Settings (`EVENT_TABS`). Judging appears only on events that use judging. The server page renders **only the open tab's panel**: the tab bar navigates to `?tab=` and shows a skeleton while the server renders that panel, so a large event no longer loads every registration for every tab. Deep links and `?sub=` work as before, the old ids `details`, `registration` and `invites` map to their new homes, and an unknown or hidden `?tab=` opens Overview (`activeEventTab`).
+`/dashboard/:orgSlug/event/:eventId` has the tabs Overview, Guests, Event page, Emails, Check-in, Judging, Feedback, Analytics and Settings (`EVENT_TABS`). Judging appears only on events that use judging. The server page renders **only the open tab's panel**: the tab bar navigates to `?tab=` and shows a skeleton while the server renders that panel, so a large event no longer loads every registration for every tab. Deep links and `?sub=` work as before, the old ids `details`, `registration` and `invites` map to their new homes, and an unknown or hidden `?tab=` opens Overview (`activeEventTab`). The Analytics tab is described in [Analytics](/features/analytics#event-analytics-tab).
 
-::: info Planned
-Caching the Judging tab's ranking and progress aggregates for large hackathons is planned.
-:::
+The event header chip (`EventManageHeader`, on the overview, check-in desk and schedule) comes from `eventRelativeDay` in `lib/eventRelativeDay.ts`: while the event runs it reads "Today", or "Today · Day 2 of 3" on a multi-day event, using the event's time zone and its check-in day start (04:00 by default), the same operating days as [per-day check-in](/features/daily-check-in). Before the event it counts calendar days to the start, and after it days since the end.
+
+The Judging tab's ranking, Progress and Judges aggregates are cached per event on large hackathons; see [Hackathon judging](/features/hackathon-judging#judging-aggregate-cache).
 
 ## Invariants
 
