@@ -1,6 +1,6 @@
 # Kubernetes with Helm
 
-The chart in `charts/yuyu/` (chart `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, optional Ingress, HPA and PodDisruptionBudget, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret and no NetworkPolicy. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade.
+The chart in `charts/yuyu/` (chart `0.2.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, its own ServiceAccount, an optional Ingress, HPA, PodDisruptionBudget and NetworkPolicy, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade. The authority is `charts/yuyu/README.md` and `charts/yuyu/values.yaml`.
 
 ## What the chart renders
 
@@ -8,38 +8,85 @@ The chart in `charts/yuyu/` (chart `0.1.0`, `kubeVersion >=1.25.0-0`) deploys th
 | --- | --- | --- |
 | `deployment.yaml` | Deployment `<release>-yuyu`, one container on port 3000 | Always |
 | `service.yaml` | Service, `ClusterIP`, port 80 to the named port `http` | Always |
-| `ingress.yaml` | Ingress | `ingress.enabled` |
+| `serviceaccount.yaml` | ServiceAccount for the application pods | `serviceAccount.create` (default `true`) |
+| `ingress.yaml` | Ingress. Refuses to render without `ingress.tls` unless `ingress.tlsTerminatedUpstream=true` | `ingress.enabled` |
 | `hpa.yaml` | HorizontalPodAutoscaler (`autoscaling/v2`), CPU and memory | `autoscaling.enabled` |
 | `poddisruptionbudget.yaml` | PodDisruptionBudget (`policy/v1`) | `podDisruptionBudget.enabled` |
+| `networkpolicy.yaml` | Two NetworkPolicies: one for the application pods, one (a hook) for the migration Job | `networkPolicy.enabled` (default `false`) |
 | `migration-job.yaml` | Job `<release>-yuyu-migrate`, a `pre-install,pre-upgrade` hook | `migration.enabled` (default `true`) |
 
 Object names are `<release>-yuyu` unless you set `fullnameOverride`. With release name `yuyu` the Deployment is `yuyu-yuyu`. Set `fullnameOverride: yuyu` for shorter names.
 
-Pods run as uid 1001 (`runAsNonRoot`, `seccompProfile: RuntimeDefault`), with privilege escalation off and all capabilities dropped. The chart sets only `NODE_ENV`, `PORT` and `HOSTNAME` itself. Everything else comes from the runtime Secret.
+`NOTES.txt` reminds you after an install when the Ingress has no `tls` entry, when the root filesystem is writable, and when no NetworkPolicy was created.
+
+## Pod hardening
+
+Every item is a value, so a cluster with other requirements can change it:
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `podSecurityContext` | `runAsNonRoot: true`, `runAsUser: 1001`, `runAsGroup: 1001`, `seccompProfile: RuntimeDefault` | 1001 is the `nextjs` user and `nodejs` group of the `runner` image |
+| `securityContext` | `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` | Container level. `readOnlyRootFilesystem` is added from the block below |
+| `automountServiceAccountToken` | `false` | Yuyu never calls the Kubernetes API, so no token is mounted into application pods or the migration Job |
+| `serviceAccount.create`, `.name`, `.annotations` | `true`, `""`, `{}` | Application pods run under their own ServiceAccount. `create=false` with an empty name goes back to the namespace's `default` account. If your cluster attaches pull secrets to `default`, list them in `imagePullSecrets` |
+| `readOnlyRootFilesystem.enabled` | `true` | Read-only root filesystem, plus the `emptyDir` volumes below |
+| `readOnlyRootFilesystem.writablePaths` | `/app/.next/cache` (1Gi), `/tmp` (256Mi) | Name, mount path and optional `sizeLimit` of each writable volume |
+| `image.digest`, `migration.image.digest` | `""` | A `sha256:...` digest. When set, the image is referenced as `repository@digest` and the tag is ignored |
+| `uvThreadpoolSize` | `"16"` | `UV_THREADPOOL_SIZE` for the application container. Empty leaves the image's own value (also 16) |
+
+With the read-only root filesystem, Next.js writes its fetch and image cache under `/app/.next/cache`. When a prerendered metadata route (`/sitemap.xml`, `/robots.txt`, `/manifest.webmanifest`, `/icon.svg`, `/apple-icon.png`) is regenerated, Next.js also tries to write under `/app/.next/server/app`, which stays read-only, and logs `Failed to update prerender cache` instead of failing the request. If a future release needs another writable path, add it to `writablePaths`, or set `enabled=false` while investigating. The volumes are `emptyDir`, so they are lost on restart and count against the pod's ephemeral storage.
+
+The chart sets `NODE_ENV`, `PORT`, `HOSTNAME` and `UV_THREADPOOL_SIZE` itself. Everything else comes from the runtime Secret.
 
 ## 1. Images
 
-Publish two images from one commit with one immutable tag: the `runner` target (application) and the `migrator` target. See [Docker on a single host](/deploy/docker#1-get-the-images) for build commands, or [CI/CD](/deploy/ci-cd) for automated publishing. The chart defaults point at `ghcr.io/your-org/...` placeholders and a blank tag falls back to the chart `appVersion` (`0.1.0`), so always set both repositories and both tags.
+Publish two images from one commit with one immutable tag: the `runner` target (application) and the `migrator` target. See [Docker on a single host](/deploy/docker#_1-get-the-images) for build commands, or [CI/CD](/deploy/ci-cd) for automated publishing. The chart defaults point at `ghcr.io/your-org/...` placeholders and a blank tag falls back to the chart `appVersion` (`0.1.0`), so always set both repositories and both tags, or pin both digests.
 
 If the registry is private, create a pull secret and list it under `imagePullSecrets`. It applies to the app pods and the migration Job.
 
 ## 2. The runtime Secret
 
-Create the namespace and a Secret outside Helm. It must hold every production variable. The chart mounts it with `envFrom` on the app pods and on the migration Job, so they all share one `MFA_ENCRYPTION_KEY`.
+Create the namespace and a Secret outside Helm. It must hold every production variable. The chart mounts it with `envFrom` on the app pods, so they all share one `MFA_ENCRYPTION_KEY`.
 
 ```bash
 kubectl create namespace yuyu
 kubectl -n yuyu create secret generic yuyu-runtime --from-env-file=/secure/path/yuyu.env
 ```
 
-`yuyu-runtime` is the chart's default `existingSecret`. For a real cluster prefer External Secrets or Sealed Secrets, and never commit the manifest. The variables are the same as in [Docker on a single host](/deploy/docker#2-write-the-environment-file). Two differences:
+`yuyu-runtime` is the chart's default `existingSecret`. For a real cluster prefer External Secrets or Sealed Secrets, and never commit the manifest. The variables are the same as in [Docker on a single host](/deploy/docker#_2-write-the-environment-file). Differences:
 
 - The Secret must contain `HEALTHCHECK_SECRET`, because the readiness probe reads it from the container environment.
 - `--from-env-file` takes `KEY=value` lines. Check how your tooling treats quotes before reusing a file written for another tool.
+- Never put `ALLOW_PLAINTEXT_LOCAL_SERVICES` in it. In a cluster a single-label host name is a Service whose pods may run on another node, and with a DNS search domain it can resolve to another machine.
+- `ALLOWED_ACTION_ORIGINS`, if used, must be in the Secret **and** in the image build (see [Configuration](/reference/configuration#server-action-origins)).
 
 `envFrom` is read once at pod start. After changing the Secret, restart every pod together (`kubectl -n yuyu rollout restart deployment/yuyu-yuyu`). A pod holding a different `MFA_ENCRYPTION_KEY` still starts and passes probes, but email, Google sign-in, alerts and MFA fail on it.
 
-SMTP, Google sign-in and the alert webhook saved in Super admin, Settings are stored in PostgreSQL and read on each send or sign-in, so they reach every replica with no rollout.
+The migration Job does **not** get the whole Secret. See [Migration hook](#migration-hook).
+
+SMTP, the sending rate, Google sign-in and the alert webhook saved in Super admin, Settings are stored in PostgreSQL and read on each send or sign-in, so they reach every replica with no rollout.
+
+### Database CA and connection pool
+
+`DATABASE_URL` must verify the database server: `sslmode=require&sslaccept=strict`, or the server refuses to start. Providers that sign with their own certificate authority (the chart names Amazon RDS, Google Cloud SQL and Azure) need that bundle as `sslcert`:
+
+```bash
+kubectl -n yuyu create secret generic yuyu-db-ca --from-file=ca.pem=./provider-ca-bundle.pem
+```
+
+Set `database.caSecret.name=yuyu-db-ca` (and `database.caSecret.key` if the key is not `ca.pem`), then append `&sslcert=/etc/yuyu/db-ca/ca.pem` to `DATABASE_URL`. The chart mounts the file read-only at that path in the application pods and the migration Job.
+
+Size Prisma's pool per pod in the same URL, for example `...?sslmode=require&sslaccept=strict&connection_limit=10&pool_timeout=20`. Without `connection_limit` each pod opens up to `2 × CPUs + 1` connections. Keep `replicas × connection_limit`, plus one for the migration Job, below the database's `max_connections` minus what other clients use. With the HPA, count `autoscaling.maxReplicas`.
+
+### Client address per ingress controller
+
+`TRUSTED_PROXY_IP_HEADER` (and `TRUSTED_PROXY_HOPS` with `x-forwarded-for`) in the Secret must match what the outermost proxy you trust writes. The topology table is in [Reverse proxy and TLS](/deploy/reverse-proxy#what-to-set-for-each-topology). The chart README adds:
+
+- ingress-nginx with its default settings overwrites `X-Real-IP` and `X-Forwarded-For` with the address it saw, so `x-real-ip` fits. With `use-forwarded-headers` or `compute-full-forwarded-for` (common behind a cloud load balancer) it passes the client's values on, and the load balancer in front must overwrite them.
+- Traefik keeps and appends to `X-Forwarded-For` for peers listed in `forwardedHeaders.trustedIPs`.
+- Behind Cloudflare use `cf-connecting-ip` and accept origin traffic from Cloudflare only.
+
+After each deployment, check that repeated sign-in attempts with a changing, made-up `X-Forwarded-For` header still end in HTTP 429 (the [forged-header check](/deploy/reverse-proxy#verify)).
 
 ## 3. A values file
 
@@ -52,6 +99,7 @@ fullnameOverride: yuyu
 image:
   repository: registry.example.com/yuyu
   tag: "VERSION"
+  # digest: "sha256:..."   # pin the exact tested image; the tag is then ignored
 migration:
   image:
     repository: registry.example.com/yuyu-migrator
@@ -60,6 +108,10 @@ migration:
 
 imagePullSecrets:
   - name: registry-pull
+
+database:
+  caSecret:
+    name: yuyu-db-ca
 
 ingress:
   enabled: true
@@ -87,15 +139,13 @@ podDisruptionBudget:
   minAvailable: 1
 ```
 
-The default `ingress.hosts` is `events.dev.idliapps.com`. Overriding `hosts` replaces the whole list. `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` in the Secret must be the same HTTPS origin as the ingress host. The chart does not provision TLS certificates. `tls[].secretName` must exist, for example through cert-manager.
+The default `ingress.hosts` is the placeholder `events.example.com`. Overriding `hosts` replaces the whole list. `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` in the Secret must be the same HTTPS origin as the ingress host. The chart does not provision TLS certificates. `tls[].secretName` must exist, for example through cert-manager. If TLS ends at a load balancer in front of the ingress controller instead, leave `tls` empty and set `ingress.tlsTerminatedUpstream: true`; otherwise the chart fails with `ingress.enabled needs ingress.tls (Yuyu requires an HTTPS origin), or ingress.tlsTerminatedUpstream=true ...`.
 
 ### Ingress annotations and the ticket stream
 
 `GET /api/ticket/:token/events` is a long-lived `text/event-stream`. The route sends `X-Accel-Buffering: no` and a heartbeat comment every 25 s, but the ingress must not buffer it and must allow idle reads of at least 30 s. Otherwise an open ticket tears only on its 15 s status poll.
 
 The chart's `ingress.annotations` is empty by default. The two ingress-nginx annotations above are the ones the chart documents. They apply to every path on the host, which is harmless for Yuyu's other responses. To scope them, serve `/api/ticket/` from a separate Ingress object. Other controllers (Traefik, cloud load balancers) need their own unbuffered-streaming and idle-timeout settings, and the repository does not document those. More in [Reverse proxy and TLS](/deploy/reverse-proxy).
-
-The chart does not configure the trusted client-IP header. Your ingress controller or the edge in front of it must overwrite the header named by `TRUSTED_PROXY_IP_HEADER`. See [Reverse proxy and TLS](/deploy/reverse-proxy#trusted-proxy-ip-header).
 
 ## 4. Install
 
@@ -121,8 +171,6 @@ On a first install the hook Job runs before the Deployment exists. A failed migr
 | `helm.sh/hook-weight` | `-5` |
 | `helm.sh/hook-delete-policy` | `before-hook-creation,hook-succeeded` |
 
-It uses the `migration.image`, runs as uid 1001 with capabilities dropped, and gets the same `envFrom` Secret. `backoffLimit` is `1` and `activeDeadlineSeconds` is `300`.
-
 | Setting | Command the Job runs |
 | --- | --- |
 | `migration.checkInstanceSecrets: false` (default) | `npx prisma migrate deploy` |
@@ -130,7 +178,21 @@ It uses the `migration.image`, runs as uid 1001 with capabilities dropped, and g
 
 Turn `checkInstanceSecrets` on. The release then fails before any pod rolls if `MFA_ENCRYPTION_KEY` cannot decrypt secrets already saved in the panel. It needs a migrator image built from this repository's Dockerfile at a version that copies the script.
 
-A successful Job is deleted. A failed one stays so you can read its logs:
+### Job settings (chart 0.2.0)
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `migration.existingSecret` | `""` (use `existingSecret`) | Secret the Job reads from. Point it at a Secret that holds only `DATABASE_URL` to keep session, scheduler, SMTP and storage secrets away from the Job. That Secret can also carry the migrator-only `lock_timeout` URL option |
+| `migration.secretKeys` | `[DATABASE_URL]` | Keys passed as environment variables. `MFA_ENCRYPTION_KEY` is added when `checkInstanceSecrets` is true. A key missing from the Secret stops the Job with `CreateContainerConfigError` |
+| `migration.envFromSecret` | `false` | `true` loads the whole Secret with `envFrom`, as chart 0.1.0 did |
+| `migration.podSecurityContext`, `migration.securityContext` | Non-root uid and gid 1000 (the migrator image's `node` user), `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped | |
+| `migration.resources` | Requests 100m and 256Mi, limits 1 CPU and 1Gi | Raise the memory limit if a migration is `OOMKilled` |
+| `migration.ttlSecondsAfterFinished` | `86400` | A failed Job is kept this long for its log. `null` keeps it |
+| `migration.backoffLimit`, `migration.activeDeadlineSeconds` | `1`, `300` | |
+
+The Job's pod carries the labels `app.kubernetes.io/name: <name>-migrate` and `app.kubernetes.io/component: migration`, not the application's selector labels, so the Service, PodDisruptionBudget and HPA never count it. It runs under the namespace's `default` ServiceAccount (a pre-install hook runs before the chart creates its own), with no API token mounted. With `database.caSecret` set it mounts the CA bundle too.
+
+A successful Job is deleted. A failed one stays for `ttlSecondsAfterFinished` so you can read its logs:
 
 ```bash
 kubectl -n yuyu get jobs
@@ -139,9 +201,13 @@ kubectl -n yuyu logs job/yuyu-yuyu-migrate
 
 The Job needs only PostgreSQL and DNS egress. Set `migration.enabled: false` only if you run migrations some other way.
 
-::: warning One Secret means one DATABASE_URL
-The release notes for some upgrades suggest a lock timeout on the migrator's `DATABASE_URL` only (see [Operations](/deploy/operations#upgrades-and-rollback)). The chart gives the Job and the app pods the same Secret and has no per-Job environment override, so it cannot do this. To use a lock timeout, set `migration.enabled: false` and run the migrator yourself as a one-off Job with its own Secret, before `helm upgrade`. The repository does not ship that manifest.
-:::
+### A lock timeout for the migration only
+
+Some release notes suggest a lock timeout on the migrator's `DATABASE_URL` only (see [Operations](/deploy/operations#locks)). With chart 0.2.0, create a second Secret holding only `DATABASE_URL` with `&options=-c%20lock_timeout%3D5s` appended, and set `migration.existingSecret` to it. The application pods keep the runtime Secret. (Chart 0.1.0 gave the Job and the pods the same Secret, so this needed a hand-run Job.)
+
+### One-off scripts
+
+`scripts/clear-invalid-upload-urls.mjs` (after the December release) and the other checks run from the migrator image. `docs/PRODUCTION_RELEASE.md` suggests a one-off pod, for example `kubectl run yuyu-upload-urls --rm -it --restart=Never --image=<migrator image> --overrides='<pod spec with the release env>' -- node scripts/clear-invalid-upload-urls.mjs`. It needs `DATABASE_URL` and, for `--apply`, `NEXT_PUBLIC_BASE_URL`.
 
 ## Probes
 
@@ -151,33 +217,44 @@ The release notes for some upgrades suggest a lock timeout on the migrator's `DA
 | Liveness | `GET /api/health` | every 20 s, timeout 3 s, 3 failures |
 | Readiness | `exec`: `node -e` fetches `http://127.0.0.1:3000/api/health/db` with `Authorization: Bearer ${HEALTHCHECK_SECRET}` | every 15 s, timeout 5 s, 3 failures |
 
-Liveness has no dependencies. Readiness checks PostgreSQL. A pod whose database check fails leaves the Service without being restarted. Redis health is not part of any probe, so monitor it separately.
+Liveness has no dependencies. `/api/health` returns only `ok` and `time` (no uptime). Readiness checks PostgreSQL, and when the image was built with `YUYU_BUILD_SHA` its response carries `X-Yuyu-Build`. A pod whose database check fails leaves the Service without being restarted. Redis health is not part of any probe, so monitor it separately.
 
 ## Replicas, HPA and PDB
 
 - With `autoscaling.enabled: true` the HPA owns the replica count and the Deployment omits `replicas`, so upgrades do not reset it. Defaults: 2 to 6 replicas, 70% CPU, 75% memory (both targets are always set). The HPA needs a metrics source in the cluster.
-- Multiple replicas need one shared `REDIS_URL` (`rediss://`). Rate limits and live check-in pub/sub go through it.
-- Every pod runs its own outbox worker. Row claims make that safe.
+- Multiple replicas need one shared `REDIS_URL` (`rediss://`). Rate limits, the shared email send budget and live check-in pub/sub go through it.
+- Every pod runs its own outbox worker. Row claims make that safe, and the sending rate is a total for the whole instance, not per pod.
 - `podDisruptionBudget.minAvailable: 1` only helps with two or more replicas. With one replica it blocks voluntary evictions such as node drains.
-- Default resources are requests 500m CPU and 1Gi memory, limits 2 CPU and 4Gi. The release notes advise keeping the 4 GiB limit: large-event dashboards can peak around 1.4 GB under concurrent load.
+- Default resources are requests 500m CPU and 1Gi memory, limits 2 CPU and 4Gi. Add `ephemeral-storage` if the cluster enforces it. The release notes advise keeping the 4 GiB limit: large-event dashboards can peak around 1.4 GB under concurrent load.
 - `nodeSelector`, `tolerations` and `affinity` are passed straight through to the pod spec. The chart sets no default anti-affinity.
 
-## Egress
+## Network policy
 
-The chart creates no NetworkPolicy. Under a default-deny egress policy, allow app pods to reach:
+`networkPolicy.enabled` is `false` by default, because the right peers depend on the cluster. The policies only have an effect when the network plugin enforces NetworkPolicy. With it on, the chart creates:
 
-- PostgreSQL, Redis and object storage
-- the SMTP relay (typically TCP 465 or 587)
-- `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS, when Google sign-in is enabled
-- the alert webhook host (HTTPS 443)
-- organisation webhook receivers (443 and 8443)
-- DNS
+- **Application pods.** Ingress: TCP to the application port only, from `networkPolicy.ingress.from` (empty means any source, so set it to your ingress controller). Egress: DNS when `networkPolicy.egress.allowDns` is true, plus `networkPolicy.egress.rules`. The default rules allow TCP 5432 and 6379 to any address, and TCP 443, 8443, 465 and 587 to public IPv4 only (10/8, 100.64/10, 169.254/16, 172.16/12 and 192.168/16 are excluded).
+- **Migration Job.** No ingress. Egress: DNS plus `networkPolicy.migrationEgress.rules` (default TCP 5432). This policy is a hook with weight `-10`, so it exists before the Job, and Helm does not remove it on uninstall (`kubectl delete networkpolicy <release>-yuyu-migrate`).
+
+Before enabling it, replace the default rules where they do not fit. A list in your values file replaces the default list completely. An S3 endpoint or SMTP relay on a private address, PostgreSQL or Redis on another port, a dual-stack or IPv6 cluster, SMTP on 25 or 2525, and link-local credential endpoints (for example EKS Pod Identity, 169.254.170.23, and instance metadata) each need their own rule. The kubelet must still reach the pod for the HTTP startup and liveness probes, which most network plugins allow from the pod's own node.
+
+```yaml
+# Example from the chart README
+networkPolicy:
+  enabled: true
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+```
+
+Without the chart's policy, under a default-deny egress policy of your own, allow app pods to reach PostgreSQL, Redis, object storage, the SMTP relay (typically TCP 465 or 587), `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS when Google sign-in is enabled, the alert webhook host (HTTPS 443), organisation webhook receivers (443 and 8443), and DNS.
 
 ## Upgrade
 
-1. Complete the [production checklist](/deploy/production-checklist) items that apply, and read the release's migration notes.
+1. Complete the [production checklist](/deploy/production-checklist) items that apply, and read the release's migration notes ([Operations](/deploy/operations#upgrades-and-rollback)).
 2. Back up the database and record the current image tag and Helm revision (`helm -n yuyu history yuyu`).
-3. Update the image tags in your values file.
+3. Update the image tags (or digests) in your values file.
 4. Run the upgrade:
 
    ```bash
@@ -192,6 +269,17 @@ The default strategy is `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 
 ::: warning Old and new releases side by side
 For a release whose notes forbid overlap, deploy with `--set updateStrategy.type=Recreate --set updateStrategy.rollingUpdate=null`. This causes a short outage. Helm merges maps, so `rollingUpdate` must be cleared explicitly. The previous release's outbox worker marks email kinds it does not know as `FAILED`. The new release requeues such rows once, for those created in the last 7 days.
 :::
+
+### Upgrading from chart 0.1.0
+
+Chart 0.2.0 changes behaviour on upgrade (`CHANGELOG.md` upgrade notes and the chart README):
+
+- The root filesystem is read-only by default.
+- An enabled Ingress needs `tls` or `ingress.tlsTerminatedUpstream=true`.
+- The migration Job receives only `DATABASE_URL` (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`) or `migration.existingSecret`. Set `migration.envFromSecret: true` to keep the old behaviour while you check.
+- The Job runs as uid 1000, matching the migrator image's new `USER 1000:1000`.
+- Application pods get their own ServiceAccount and no API token.
+- The default ingress host is now the placeholder `events.example.com`.
 
 ## Rollback
 

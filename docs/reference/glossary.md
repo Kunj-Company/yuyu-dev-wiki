@@ -15,6 +15,8 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Super admin** | The single instance operator, identified by `SUPER_ADMIN_EMAIL` | `requireSuperAdmin`, `requireSuperAdminMfa` in `lib/permissions.ts` |
 | **Step-up** | The fresh TOTP verification required for the super-admin area. The proof lasts 10 minutes | `app/super-admin-mfa/` |
 | **sessionVersion** | Integer on `User`. Bumping it revokes every web and mobile session | `User.sessionVersion` |
+| **Web session** | A server-side row per browser sign-in (digest only). Signing out deletes it. Ends after 14 idle days or 30 days | `Session`, `lib/webSession.ts` |
+| **Known-device cookie** | A signed, HttpOnly cookie from a completed sign-in that lets that browser skip the account-wide sign-in limit | `lib/knownDevice.ts` |
 
 ## Events and websites
 
@@ -24,7 +26,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Released page** | The event website is visible (`EventPage.isPublished = true`). Always written together with `Event.status = PUBLISHED` | `EventPage`, `app/actions/event.ts` |
 | **Privacy type** | `PUBLIC`, `HIDDEN_LINK`, `APPROVAL_REQUIRED`, `INVITE_ONLY` | `EventPrivacyType` |
 | **Listed publicly** | Lets an approval-required event appear in discovery | `Event.listedPublicly` |
-| **Series** | A recurring event defined by an RRULE | `EventSeries.recurrenceRule` |
+| **Series** | A recurring event defined by an RRULE (daily, weekly, monthly or yearly, with a bounded set of parts) | `EventSeries.recurrenceRule` |
+| **Event group** | One-off events grouped under shared settings and questions, such as the days and workshops of a conference. Each event is a main entry or an activity | `EventGroup`, `Event.groupRole`, `lib/core/eventGroups.ts` |
+| **Pass** | One person's place in an event-group booking, with its own scan code. Its registrations are ordinary `RSVP` rows with `passId` | `PassBooking`, `Pass`, `lib/core/groupPasses.ts` |
 | **Occurrence / instance** | One materialised date of a series | `EventInstance` |
 | **Page section** | A block of the event website: `HERO`, `ABOUT`, `HIGHLIGHTS`, `SCHEDULE`, `SPEAKERS`, `SPONSORS`, `VENUE`, `FAQ`, `RESOURCES`, `CREW` | `EventPageSectionType` |
 | **Programme** | Sessions, tracks, rooms and speakers on the event website | `EventSession`, `EventScheduleTrack`, `EventSpeaker` |
@@ -37,7 +41,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | --- | --- | --- |
 | **RSVP / registration** | One person's sign-up for an event or occurrence | `RSVP` |
 | **RSVP status** | `CONFIRMED`, `WAITLISTED`, `PENDING_APPROVAL`, `REJECTED` | `RsvpStatus` |
-| **attendeeKey** | The dedupe key: `user:<id>` or `guest:<normalised email>` | `RSVP.attendeeKey`, `lib/rsvpCore.ts` |
+| **attendeeKey** | The dedupe key: `user:<id>`, `guest:<normalised email>`, or `pass:<passId>` for an event-group pass registration (a CHECK enforces the last) | `RSVP.attendeeKey`, `lib/rsvpCore.ts` |
 | **Registration mode** | `INDIVIDUAL` or `TEAM` | `RegistrationMode` |
 | **Unit** | On a `TEAM` event, one team or one solo registration. Capacity counts units, not people | `docs/TEAMS.md` |
 | **Solo policy** | `TEAMS_ONLY`, `SOLO_ALLOWED`, `SOLO_WITH_MATCHING` | `SoloPolicy` |
@@ -53,7 +57,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Check-in token** | The opaque per-RSVP token in the ticket QR. A bearer capability | `RSVP.checkInToken` |
 | **Check-in projection** | The single commit path for a check-in. It also publishes the live update | `commitCheckInProjection` in `lib/checkInMutations.ts` |
 | **Check-in list** | A custom list beyond entry (swag, meals, workshops), each with its own records and history | `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
-| **Station** | A PIN-locked check-in page for door volunteers, open from 24 hours before the event until one hour after it | `Event.checkInStationPinHash` |
+| **Station** | A PIN-locked door check-in page for volunteers. It has no opening hours: it works whenever the organiser has set a PIN, and switches itself off 7 days after the event ends. One PIN entry unlocks a device for 24 hours, and a new PIN locks every device | `Event.checkInStationPinHash`, `lib/checkInStation.ts` |
 | **Offline check-in** | Desk check-in that keeps working without a connection and syncs later | `lib/offline-checkin.client.ts` |
 | **Tear** | The live-ticket animation: the stub tears away when the attendee is checked in, driven by the SSE stream | `components/ticket/LiveTicket.tsx`, `/api/ticket/:token/events` |
 
@@ -74,6 +78,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Outbox** | The queue that every email goes through. Request paths never wait for SMTP | `OutboxMessage`, `lib/outbox.ts`, `lib/outboxWorker.ts` |
 | **Kind** | The outbox message type, for example `rsvp-confirmation` or `attendance-check` | `OutboxMessage.kind` |
 | **Bulk kind** | A kind sent to a whole audience. Claimed after transactional kinds | `BULK_OUTBOX_KINDS` |
+| **Account email** | Password reset, email verification and collaborator invitations. Claimed before all other email | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
+| **Sending rate** | Emails per minute for the whole instance (default 20), shared by every replica through Redis. Set in Super admin → Settings or `EMAIL_SEND_RATE_PER_MINUTE` | `InstanceSetting.emailSendRatePerMinute`, `lib/email/sendRate.ts` |
+| **Delivery turn** | When the email or webhook queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail | `DeliveryTurn`, `lib/deliveryTurn.ts` |
 | **Capability email** | An outbox row carrying a raw bearer token. Deleted after delivery, expiry or terminal failure | `lib/outbox.ts` |
 | **Heartbeat** | The worker's last start and success times, used to detect a stalled outbox | `OperationalHeartbeat` |
 | **Broadcast** | An organiser email to a chosen set of registrations, delivered as one outbox message per recipient | `EventBroadcast`, `EventBroadcastDraft` |
@@ -90,8 +97,14 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Instance settings** | Database-stored SMTP, Google SSO, backup posture and alert webhook, managed in Super admin → Settings. Override the environment fallbacks | `InstanceSetting`, `lib/instanceSettings.ts` |
 | **Ops alerts** | A redacted operational webhook (Mattermost or Slack-compatible) | `lib/opsAlerts.ts` |
 | **Audit event** | A descriptive business or security record. Database triggers add a PII-free fallback record | `AuditEvent`, `recordAuditEvent` in `lib/audit.ts` |
-| **Migrator** | The Docker target and Helm Job that run `prisma migrate deploy` separately from app startup | `Dockerfile`, `charts/yuyu/templates/migration-job.yaml` |
-| **CI test mode** | `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`. Relaxes TLS and HTTPS checks for a production build in CI or staging only | `lib/env.ts` |
+| **Migrator** | The Docker target and Helm Job that run `prisma migrate deploy` separately from app startup. Production dependencies only, runs as uid 1000 | `Dockerfile`, `charts/yuyu/templates/migration-job.yaml` |
+| **Client address** | The address per-address rate limits key on, read only from the part of a header a trusted proxy wrote (IPv6 grouped per /64) | `lib/clientIp.ts`, `TRUSTED_PROXY_IP_HEADER`, `TRUSTED_PROXY_HOPS` |
+| **Trusted proxy hops** | With `X-Forwarded-For`, how many proxies append to it. Yuyu uses the entry that many places from the right | `TRUSTED_PROXY_HOPS` |
+| **Secret rules** | The startup and preflight refusal of published, placeholder, predictable or reused secrets | `scripts/production-secret-rules.mjs` |
+| **Strict database TLS** | `sslmode=require&sslaccept=strict` in `DATABASE_URL`, the only remote form production accepts | `scripts/database-tls-rules.mjs` |
+| **CI test mode** | `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`. Relaxes TLS, HTTPS and secret checks for the automated tests of a production build only. `production:check` needs `--allow-insecure-test-mode` for it, and the server announces it at every start | `scripts/transport-relaxations.mjs`, `lib/env.ts` |
+| **Plaintext local services** | `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`: lets backing services on loopback or a single-label host skip TLS, for single-host staging only | `scripts/transport-relaxations.mjs` |
+| **Build SHA** | The commit an image was built from (`YUYU_BUILD_SHA`), shown as `X-Yuyu-Build` on the authenticated readiness probe | `lib/buildInfo.ts` |
 | **Help centre** | In-app user guide at `/help`, written as MDX in `content/help/` | `lib/help/` |
 | **Dot sign** | Yuyu's dot-grid brand mark | `components/brand/DotMark.tsx` |
 

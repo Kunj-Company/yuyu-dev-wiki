@@ -93,14 +93,57 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 | `npx tsc --noEmit` fails in CI but not locally | CI runs `npx next typegen` first, so generated types differ | Run `npx next typegen && npx tsc --noEmit` |
 | The Quality gate fails at `prisma migrate diff ... --exit-code` | The migrated database doesn't match `schema.prisma` (drift) | Create a migration for the schema change with `npm run db:migrate`. Don't hand-edit the schema without one |
 | `npm run production:check` fails locally | It reads only the process environment and requires production values | Expected. Run it with the production environment exported |
+| `CI=true with ALLOW_INSECURE_PRODUCTION_TESTS=1 is the insecure test mode ...` from `production:check` | The CI test mode is refused without its flag | In a test run, use `npm run production:check -- --allow-insecure-test-mode`, as the Quality gate does. On a deployment, remove both variables |
+| `<name>: sorts before <newest>, the newest migration on the base branch. Rename it with a later timestamp.` in `CI` | `scripts/check-migration-order.mjs`: `prisma migrate dev` named the migration with today's time, which sorts before migrations dated in the future | Rename the directory with a timestamp after the newest existing migration. Never rename or remove a migration that is already on `main` |
+| `tests/unit/certificate-template.test.ts` or the attendance-check outbox tests fail once, then pass | Known to be timing-sensitive under load (see [Testing](/reference/testing#flaky-tests)) | Re-run alone. A failure that repeats is real |
+| A guard test such as `ci-workflow-hardening`, `container-image-hardening`, `helm-chart-hardening` or `reserved-slugs` fails | Your change broke a structural rule: an unpinned action, a base image without a digest, chart hardening removed, a new top-level route not reserved | Fix the change. Don't loosen the test |
 
 ## Production and deployment
+
+### The production server refuses to start
+
+`lib/env.ts` (`validateRuntimeEnvironment`, called from `instrumentation.ts`) throws on startup when `NODE_ENV=production`. `npm run production:check` prints the same messages, so run it first. Messages name the variable and never print a value or the URL.
+
+| Message (start) | Fix |
+| --- | --- |
+| `Invalid production environment configuration: ...` | Supply every variable it names, in the right format. See [Configuration](/reference/configuration) |
+| `... is a placeholder published in the Yuyu repository ...` | That value is public (a template or CI value). Generate a new one with `openssl rand -base64 32` |
+| `... looks like a template placeholder, not a generated secret ...` | Replace the placeholder with a generated value |
+| `... is predictable (too few different characters, a repeated block, or a run of consecutive characters) ...` | Generate a new value. Hand-typed secrets fail this |
+| `X and Y have the same value; every secret needs its own independently generated value.` | Give each its own value. When `MFA_ENCRYPTION_KEY` equals `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, change the Server Actions key (and rebuild), not the MFA key |
+| `X has the same value as the password in DATABASE_URL ...` (or `REDIS_URL`, `S3_SECRET_ACCESS_KEY`, `SMTP_PASSWORD`, `AUTH_GOOGLE_SECRET`) | Change the application secret. Rotating `AUTH_SECRET` signs everyone out |
+| `AUTH_URL and NEXT_PUBLIC_BASE_URL must be the same HTTPS origin in production.` | Set both to the same `https://` origin |
+| `DATABASE_URL must require TLS: use sslmode=require&sslaccept=strict ...` | Add `?sslmode=require&sslaccept=strict` (plus `&sslcert=<CA file>` for a private CA) |
+| `DATABASE_URL encrypts the connection but does not verify the database server ...` | Add `sslaccept=strict`. Only if the provider's certificate cannot be verified, set `DATABASE_TLS_ALLOW_UNVERIFIED=1`, which warns at every start |
+| `DATABASE_URL uses sslmode=verify-full, which the Prisma driver does not implement ...` (or `verify-ca`) | Use `sslmode=require&sslaccept=strict`. Prisma would silently treat `verify-*` as opportunistic TLS |
+| `DATABASE_URL repeats sslmode ...` (or `sslaccept`, `sslcert`, `sslrootcert`, `host`) | Give each parameter once. Prisma uses the last copy |
+| `REDIS_URL must use TLS (rediss://) in production.` | Use a `rediss://` URL |
+| `S3_ENDPOINT must use HTTPS in production.` | Use an HTTPS endpoint |
+| `ALLOWED_EMBED_ORIGINS must contain exact HTTPS origins without paths.` | List bare origins such as `https://example.org` |
+
+With `sslcert`, also check the file is mounted at the path in the URL (with Helm, `database.caSecret` mounts it at `/etc/yuyu/db-ca/ca.pem`).
+
+`production:check` has a few checks of its own: `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`, `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
+
+The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for the automated tests only. A server started with it logs an error at every start and shows "Insecure test mode ON" under Super admin → Monitoring. Single-host staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` instead ([Staging](/deploy/staging)).
+
+### Everyone is throttled together, or sign-in fails for many people at once
+
+- **Symptom:** many users get 429 at once, sign-in says "Too many sign-in attempts", or the log shows `[rateLimit]` warnings.
+- **Cause:** `TRUSTED_PROXY_IP_HEADER` names a header the edge does not set, or `TRUSTED_PROXY_HOPS` is lower than the number of proxies that append to `X-Forwarded-For` (for example a CDN or load balancer in front of the proxy). Every visitor then shares one identity (`unknown`, `invalid`, or the proxy's address).
+- **Fix:** match the settings to the topology in [Reverse proxy and TLS](/deploy/reverse-proxy#what-to-set-for-each-topology), then run the forged-header check there. If instead forged headers never reach 429, the hop count is too high or the app is reachable around the proxy.
+
+### Visitors get 429 on public pages during a launch
+
+- **Symptom:** a popular page answers 429 to visitors from one large network.
+- **Cause:** anonymous page and share-image renders are limited to 240 a minute per client address (`page`).
+- **Fix:** put a caching CDN in front rather than raising the limit. Signed-in users and unlocked stations have their own, wider buckets.
 
 ### Live ticket tear-off is delayed by about 15 seconds
 
 - **Symptom:** the ticket page updates only after a delay, not at the moment of check-in.
-- **Cause:** a reverse proxy is buffering the `text/event-stream` response from `/api/ticket/:token/events`, so the client falls back to its 15-second status check.
-- **Fix:** disable buffering for `/api/ticket/` (nginx: `proxy_buffering off`; the route also sends `X-Accel-Buffering: no`) and allow idle reads of at least 30 seconds. The stream pings every 25 seconds and closes after 10 minutes.
+- **Cause:** a reverse proxy is buffering the `text/event-stream` response from `/api/ticket/:token/events`, so the client falls back to its 15-second status check. It also falls back when the stream is refused with 429 (more than 200 open streams from one address in one process).
+- **Fix:** disable buffering for `/api/ticket/` (nginx: `proxy_buffering off`; the route also sends `X-Accel-Buffering: no`) and allow idle reads of at least 30 seconds. The stream pings every 25 seconds and closes after 10 minutes. At a venue where many attendees share one address, raise `TICKET_STREAMS_PER_ADDRESS`.
 
 ### Live check-in reaches only some tickets
 
@@ -114,37 +157,34 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 - **Cause:** `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` differs between the build and the runtime, or between replicas, or was rotated. Rotating it invalidates outstanding Server Action forms.
 - **Fix:** use one stable base64 key (16, 24 or 32 bytes) for the build (passed as a BuildKit secret) and every replica. Rotate only deliberately.
 
-### Server Actions are rejected behind a CDN
+### Form posts get 403 behind a CDN or on another hostname
 
-- **Symptom:** Server Actions fail when a CDN or reverse proxy serves the app on another hostname.
-- **Cause:** Server Actions are same-origin by default.
-- **Fix:** list the trusted proxy or CDN hosts in `ALLOWED_ACTION_ORIGINS`. Leave it empty when browsers reach the app's own hostname.
+- **Symptom:** Server Actions (any page form post) answer 403 when the app is served on a hostname other than `NEXT_PUBLIC_BASE_URL`.
+- **Cause:** in production `proxy.ts` refuses a page `POST` whose `Origin` is not the canonical origin or a host in `ALLOWED_ACTION_ORIGINS`, and Next.js has its own check frozen into the build.
+- **Fix:** list the host in `ALLOWED_ACTION_ORIGINS` both for the image build (the Dockerfile needs an added `ARG` and `ENV`) and at runtime. See [Configuration](/reference/configuration#server-action-origins). Leave it empty when browsers reach the app's own hostname. Also check that the edge sets `X-Forwarded-Host` itself.
+
+### A page answers 405 or 400
+
+- **Symptom:** a request that is not `GET`, `HEAD`, `POST` or `OPTIONS` gets `405` with an `Allow` header, or a URL gets `400`.
+- **Cause:** `proxy.ts` refuses other methods on pages, a path with a control character, a query parameter with a NUL byte, and a path that cannot be percent-decoded.
+- **Fix:** expected. A monitor or client that sends such requests needs changing.
 
 ### A changed `NEXT_PUBLIC_BASE_URL` has no effect
 
 - **Symptom:** links still use the old address after changing the variable and restarting.
-- **Cause:** `NEXT_PUBLIC_BASE_URL` is compiled into the image. It's the only build-visible setting.
+- **Cause:** `NEXT_PUBLIC_BASE_URL` is compiled into the image (so is `ALLOWED_ACTION_ORIGINS`).
 - **Fix:** rebuild with `--build-arg NEXT_PUBLIC_BASE_URL=...` and redeploy. For a hostname change, also update `AUTH_URL`, the OAuth callback, DNS, TLS, CDN, scheduler and monitoring, and keep an HTTPS redirect from the old host.
 
-### The production server refuses to start
+### Everyone was signed out after an upgrade
 
-`lib/env.ts` (`validateRuntimeEnvironment`, called from `instrumentation.ts`) throws on startup when `NODE_ENV=production`:
-
-| Message | Fix |
-| --- | --- |
-| `Invalid production environment configuration: ...` | Supply every variable it names. See [Configuration](/reference/configuration) |
-| `AUTH_URL and NEXT_PUBLIC_BASE_URL must be the same HTTPS origin in production.` | Set both to the same `https://` origin |
-| `DATABASE_URL must require TLS using sslmode=require, verify-ca, or verify-full.` | Add `?sslmode=require` (or stricter) |
-| `REDIS_URL must use TLS (rediss://) in production.` | Use a `rediss://` URL |
-| `S3_ENDPOINT must use HTTPS in production.` | Use an HTTPS endpoint |
-| `ALLOWED_EMBED_ORIGINS must contain exact HTTPS origins without paths.` | List bare origins such as `https://example.org` |
-
-The bypass `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` exists for CI and staging tests only. Never set it on a real deployment.
+- **Symptom:** after deploying the December release, every web user has to sign in again, possibly more than once during a rolling deploy.
+- **Cause:** web sessions became server-side rows with a new cookie (`__Host-yuyu.session-token.v2` on HTTPS). A rollback signs everyone out again. Rotating `AUTH_SECRET` has the same effect.
+- **Fix:** expected once. Tell users beforehand.
 
 ### Rate-limited requests fail everywhere
 
-- **Symptom:** in production, sign-ins, RSVPs and other rate-limited requests are all refused.
-- **Cause:** Redis is unreachable, and production rate limiting fails closed (`lib/rateLimit.ts`).
+- **Symptom:** in production, sign-ins, RSVPs and other rate-limited requests are all refused, while public pages still load.
+- **Cause:** Redis is unreachable, and security-sensitive rate limiting fails closed (`lib/rateLimit.ts`). Page-render buckets count in each process meanwhile.
 - **Fix:** restore Redis. Don't add a memory fallback for production.
 
 ### Email, Google sign-in, alerts or MFA fail intermittently
@@ -157,7 +197,13 @@ The bypass `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` exists for CI and 
   node --env-file=/secure/path/yuyu.env scripts/check-instance-secrets.mjs
   ```
 
-  If the key is lost, set one new key everywhere, re-enter the SMTP password, Google secret and alert webhook in Super admin → Settings, and have users re-enrol MFA.
+  If the key is lost, see [Operations](/deploy/operations#mfa-encryption-key): set one new key everywhere, re-enter the panel secrets, and have users re-enrol MFA (recovery codes issued since the key-derivation change stop working with the old key).
+
+### Mobile Google sign-in answers 403
+
+- **Symptom:** `POST /api/mobile/v1/auth/google` answers `403` and the apps hide Google sign-in.
+- **Cause:** `GOOGLE_MOBILE_CLIENT_IDS` is not set, so mobile Google sign-in is off. Web Google sign-in is unaffected.
+- **Fix:** set it to the Android and iOS OAuth client IDs. Web Google sign-in must be configured too.
 
 ### Production email stays queued
 
@@ -165,23 +211,50 @@ The bypass `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` exists for CI and 
 - **Cause:** no SMTP is configured in the panel or the environment, or SMTP has no credentials. Production refuses unauthenticated SMTP unless the private-relay option (or `SMTP_ALLOW_UNAUTHENTICATED=1`) is set, and it requires TLS 1.2+ with certificate verification.
 - **Fix:** configure SMTP at `/super-admin/settings` and use **Send test email**. Saved panel SMTP replaces the `SMTP_*` environment as a whole.
 
+### Email goes out slowly
+
+- **Symptom:** a broadcast or a burst of guest confirmations takes a long time.
+- **Cause:** the **Sending rate** (default 20 a minute) is a total for the whole instance, shared by every replica and scheduler through Redis. Account email goes first and organisations take turns. Past 300 guest sign-ups on one event in an hour, confirmations are deliberately spread out.
+- **Fix:** raise the sending rate in Super admin, Settings only as far as your provider allows. See [Operations](/deploy/operations#outbox-and-sending-rate).
+
 ### Gmail refuses logins mid-broadcast
 
 - **Symptom:** sends fail with `EAUTH 454-4.7.0 Too many login attempts, please try again later`.
-- **Cause:** every email opens its own SMTP connection and login. When the drain rate was raised, Gmail locked the account out (`docs/DECISIONS.md`, 2026-11-03).
-- **Fix:** keep the drain at one batch of 20 per pass (`OUTBOX_DRAIN_BATCH`, `OUTBOX_DRAIN_MAX_BATCHES` in `lib/outboxWorker.ts`). Read the decision record before raising it.
+- **Cause:** a faster drain made Gmail lock the account out (`docs/DECISIONS.md`, 2026-11-03). Each outbox pass now uses one pooled SMTP login, but the provider's limits still apply.
+- **Fix:** keep the sending rate at 20 a minute for Gmail and Google Workspace (`docs/DECISIONS.md`, 2026-12-22). A login failure pauses the pass and returns the message without using a retry.
 
 ### New email kinds fail with `PermanentOutboxError`
 
 - **Symptom:** after an upgrade, some new emails are marked `FAILED`.
 - **Cause:** the previous release's worker is still running and fails kinds it doesn't know.
-- **Fix:** don't run old and new releases side by side. List each new kind in `OUTBOX_KINDS_ADDED_AFTER_1_0` (or its successor) so the new release requeues those rows once. See [Add an email](/guides/add-an-email).
+- **Fix:** don't run old and new releases side by side. List each new kind in `OUTBOX_KINDS_ADDED_AFTER_1_0` so the new release requeues those rows once. See [Add an email](/guides/add-an-email).
+
+### Images disappeared after an upgrade
+
+- **Symptom:** after the December release some logos, covers or crew and speaker photos no longer show.
+- **Cause:** image URL fields now accept only a plain `/api/uploads/<key>` path, and stored values of another shape stop rendering. Replacing an image also deletes the old file, so old image URLs stop working.
+- **Fix:** run `node scripts/clear-invalid-upload-urls.mjs` from the migrator image to list the affected rows, then re-upload those images (or clear them with `--apply`). See [Operations](/deploy/operations#during-and-after-the-deploy).
+
+### The log says `[uploads] … could not be deleted`
+
+- **Cause:** the storage credential lacks `s3:DeleteObject` (or `s3:ListBucket` for a deleted organisation's files).
+- **Fix:** grant them. Uploads keep working meanwhile, but files are never removed.
 
 ### A migration stalls the site
 
 - **Symptom:** during `npm run db:deploy`, reads and writes queue up and the site hangs.
 - **Cause:** an `ALTER TABLE` waits for an ACCESS EXCLUSIVE lock behind a long transaction, and every new query queues behind it.
-- **Fix:** follow the lock checklist in `docs/production-operations.md`: end long transactions first, add `options=-c%20lock_timeout%3D5s` to the migrator's `DATABASE_URL` only, and if a migration times out, run `npx prisma migrate resolve --rolled-back <migration_name>` and deploy again.
+- **Fix:** follow the [lock checklist](/deploy/operations#locks): end long transactions first, add `options=-c%20lock_timeout%3D5s` to the migrator's `DATABASE_URL` only (on Helm, through `migration.existingSecret`), and if a migration times out, run `npx prisma migrate resolve --rolled-back <migration_name>` and deploy again. Run migrations that lock `RSVP` outside doors-open hours.
+
+### Helm refuses to render or the migration Job does not start
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `ingress.enabled needs ingress.tls (Yuyu requires an HTTPS origin), or ingress.tlsTerminatedUpstream=true ...` | Chart 0.2.0 needs a `tls` entry, or `ingress.tlsTerminatedUpstream: true` when TLS ends at a load balancer in front |
+| The migration Job is stuck in `CreateContainerConfigError` | A key in `migration.secretKeys` (or `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`) is missing from the Secret the Job reads |
+| The migration Job is `OOMKilled` | Raise `migration.resources.limits.memory` (default 1Gi) |
+| The log shows `Failed to update prerender cache` | Expected with the read-only root filesystem: a regenerated metadata route could not be cached under `/app/.next/server/app`. The request still succeeds |
+| The app writes to a path that is not writable | Add it to `readOnlyRootFilesystem.writablePaths`, or set `readOnlyRootFilesystem.enabled=false` while investigating |
 
 ### Pages break behind Cloudflare
 
@@ -189,11 +262,16 @@ The bypass `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` exists for CI and 
 - **Cause:** Cloudflare Email Address Obfuscation injects an unsigned script.
 - **Fix:** disable Email Address Obfuscation for the application hostname. Yuyu also sends `Cache-Control: no-transform` on HTML.
 
-### `npm run db:backup` fails against a local database
+### `npm run db:backup` fails
 
-- **Symptom:** `Backup failed: DATABASE_URL must require TLS.`
-- **Cause:** `scripts/db-backup-lib.mjs` accepts only `sslmode=require`, `verify-ca` or `verify-full`.
-- **Fix:** it's an operator tool for TLS-backed databases. For a local copy, run `pg_dump` directly (for example through `docker compose exec postgres`).
+| Message | Cause and fix |
+| --- | --- |
+| `Backup failed: DATABASE_URL must require TLS.` | `scripts/db-backup-lib.mjs` accepts only `sslmode=require`, `verify-ca` or `verify-full`. It is an operator tool for TLS-backed databases. For a local copy, run `pg_dump` directly (for example through `docker compose exec postgres`) |
+| `Backup failed: DATABASE_URL repeats ...; give each connection parameter once.` | Remove the repeated parameter, as for the server |
+| `Backup failed: Required PostgreSQL command is unavailable.` | Install `psql`, `pg_dump` and `pg_restore` on the host |
+| `Backup failed: PostgreSQL command failed.` with `sslaccept=strict` and no `sslcert` | The tools are asked for the system trust store (`sslrootcert=system`), which needs PostgreSQL client 16 or newer. Upgrade the client, or add `sslcert` with the provider's CA file |
+| `Backup failed: Required age command is unavailable.` | `BACKUP_AGE_RECIPIENT` is set but `age` is not installed |
+| `Restore failed.` when restoring a `.dump.age` archive | Restore prints only its own refusals. An encrypted archive needs `BACKUP_AGE_IDENTITY_FILE` pointing at the age private key, for that command only |
 
 ## Further reading
 
