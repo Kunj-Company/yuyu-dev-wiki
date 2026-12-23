@@ -47,7 +47,13 @@ Inside one transaction:
    - Otherwise a new guest RSVP is created with `isCrew: true`.
 4. Create the `EventCrewMember` at the end of the sort order and queue `rsvp-confirmation`. The outbox worker reads the crew flag from the RSVP at delivery and words the email for crew.
 
-After commit, `registration.created` is emitted only when a new RSVP was created. `removeCrewMember` deletes the RSVP (the crew row cascades) with a conditional `deleteMany({ where: { id, eventId, isCrew: true } })` and emits `registration.status_changed` with status `CANCELLED`.
+After commit, `registration.created` is emitted only when a new RSVP was created. `removeCrewMember` deletes the RSVP (the crew row cascades) with a conditional `deleteMany({ where: { id, eventId, isCrew: true } })`, releases the member's uploaded photo, and emits `registration.status_changed` with status `CANCELLED`.
+
+### Editing a member
+
+`updateCrewMemberAsOrganiser` keeps a guest ticket's name and email in step with the crew row (an account-linked ticket takes its identity from the account). When the email changes on a guest ticket, it takes the `Event` row lock and refuses an address that already holds another registration on the event under either key (`findPersonRegistrationTx`, excluding this ticket): "This email is already registered for this event." A replaced or removed photo stops being served (`releaseUploads`).
+
+Because registrations match people by account **and** email, a person on the crew who later signs in with an account on the same email can't also register with that account ("You have already RSVP’d for this event."), and the guest form only re-sends their crew ticket.
 
 ### Capacity
 
@@ -66,15 +72,19 @@ It is spread into `countConfirmedForCapacity`, `countConfirmedUnits`, `reserveRs
 
 - `generateCrewJoinToken` is 32 random bytes, base64url. `setCrewJoinLink(ctx, "create" | "rotate" | "disable")`: create keeps an existing token, rotate replaces it (the old link 404s at once), disable deletes the row.
 - `loadCrewJoinPage` checks the token shape before any lookup. `joinCrewWithLink` refuses cancelled and ended events (`isCrewJoinOpen`) and always adds with `showOnPage: false, joinedViaLink: true`, so link sign-ups stay hidden until reviewed.
-- `joinCrew` applies the `rsvp` rate limit by email and audits `EVENT_CREW_JOINED_WITH_LINK` with the event id only. `/crew/:token` is `noindex`, `no-referrer`, never cached, and disallowed in `robots.txt`.
+- `joinCrew` applies the public sign-up limits (`isRegistrationRateLimited`: `rsvpIp` per address, `rsvpEmail` per mailbox, and the daily `rsvpIpDaily` for a typed email) and audits `EVENT_CREW_JOINED_WITH_LINK` with the event id only. Photo uploads through the link use the `upload` bucket, keyed by client address and by the token. `/crew/:token` is `noindex`, `no-referrer`, never cached, and disallowed in `robots.txt`.
 
 ### Permissions
 
-Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (owner/admin or `MANAGE_REGISTRATIONS`). Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
+Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (owner/admin or `MANAGE_REGISTRATIONS`). Photo uploads use the `upload` bucket per user and per address. Actions are audited by the action after the core call: `EVENT_CREW_MEMBER_ADDED`, `_UPDATED` (edits and show/hide), `_MOVED` (reordering), `_REMOVED`, `EVENT_CREW_PHOTO_UPLOADED`, and `EVENT_CREW_LINK_CREATED`, `_ROTATED`, `_DISABLED` for the join link. Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
 
 ### Public section
 
-`listPublicCrew` returns only members with `showOnPage`, selecting `id`, `name`, `role`, `bio`, `photoUrl`, `linkedinUrl`. Email, food preference and the ticket are never selected.
+`listPublicCrew` returns only members with `showOnPage`, selecting `id`, `name`, `role`, `bio`, `photoUrl`, `linkedinUrl`. Email, food preference and the ticket are never selected. Every stored photo URL is passed through `storedCrewPhoto` when crew rows are read for the organiser and public lists: a URL that is no longer a plain upload delivery path, such as one saved before upload URLs were validated strictly, reads as "no photo" until `scripts/clear-invalid-upload-urls.mjs` clears it.
+
+### Crew on grouped events
+
+Crew tickets never count as registrations when an event joins an [event group](/features/event-groups) and never belong to a pass (CHECK `RSVP_crew_without_pass`). Adding a crew member checks for an existing registration by `guest:<email>` and by account, not by pass, so a booking contact added to a grouped event's crew gets a crew ticket as well as their pass registration; organisers can remove one of them.
 
 ## Invariants
 
@@ -83,6 +93,8 @@ Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, 
 - **Only `lib/core/crew.ts` writes crew.** Guest flows refuse crew: `cancelRsvpForUser` (self-cancel), `updateRsvpRegistrationForUser` and `deleteRsvpForUser` (Guests · People), team cores (filter `isCrew: false`), attendance confirmation (`unaskedWhere` filters `isCrew: false`), and submission cores.
 - **The link never converts or reveals.** A link sign-up for an email already on the crew or already registered changes nothing and gets the same answer as a new sign-up.
 - **Lock before converting.** Converting a registration runs under the event lock so it cannot interleave with a registration or team change.
+- **One person, one registration.** A crew email change re-checks `findPersonRegistrationTx` under the event lock.
+- **Photos are uploads only.** Read stored photos through `storedCrewPhoto`, and release replaced ones.
 - **Join tokens are bearer capabilities.** Never log them or put them in audit metadata or analytics.
 
 ## Making changes
@@ -104,7 +116,8 @@ Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, 
 | --- | --- |
 | `tests/unit/crew.test.ts` | Schemas, trimming, limits, LinkedIn URLs, upload-only photos, token shape, food summary |
 | `tests/unit/email-construction.test.ts`, `outbox.test.ts` | Crew ticket wording, crew flag read at delivery |
-| `tests/integration/crew.db.test.ts` | Capacity, conversion, duplicates, link create/rotate/disable, cross-tenant refusals, guest-flow refusals, cascades, the CHECK |
+| `tests/integration/crew.db.test.ts` | Capacity, conversion, duplicates, link create/rotate/disable, cross-tenant refusals, guest-flow refusals, cascades, the CHECK, non-upload photo URLs hidden |
+| `tests/integration/rsvp-registration-integrity.db.test.ts`, `audit-transactions.db.test.ts` | A crew ticket plus a signed-in registration refused; crew reordering audited |
 | `tests/e2e/crew.spec.ts` | Link sign-up, headers, capacity, public section |
 | `tests/e2e/crew-smoke.spec.ts` | Organiser dashboard smoke (paced under the `rsvp` limit) |
 
