@@ -135,8 +135,8 @@ An event group puts several one-off events (the days and workshops of a conferen
 
 `/dashboard/:orgSlug/event/:eventId` has the tabs Overview, Guests, Event page, Emails, Check-in, Judging, Feedback, Analytics and Settings (`EVENT_TABS`). Judging appears only on events that use judging. The server page renders **only the open tab's panel**: the tab bar navigates to `?tab=` and shows a skeleton while the server renders that panel, so a large event no longer loads every registration for every tab. Deep links and `?sub=` work as before, the old ids `details`, `registration` and `invites` map to their new homes, and an unknown or hidden `?tab=` opens Overview (`activeEventTab`).
 
-::: info Pending
-Caching the Judging tab's ranking and progress aggregates for large hackathons is proposed in Yuyu issue #120 and is not merged. Today they are computed each time the Judging tab is opened.
+::: info Planned
+Caching the Judging tab's ranking and progress aggregates for large hackathons is planned.
 :::
 
 ## Invariants
