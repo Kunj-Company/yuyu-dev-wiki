@@ -9,7 +9,7 @@ const REPO = "https://github.com/twilighty-abhi/yuyu";
 const BASE = process.env.VITEPRESS_BASE || "/";
 
 // The Yuyu commit these docs were last verified against. Update it whenever the wiki is re-verified.
-const SOURCE_COMMIT = "b770fe662c41b080df18d74e64c684e3dada2b7a";
+const SOURCE_COMMIT = "21952ef77e22cd9dae7078488d850bb4d2ca830a";
 
 // This wiki's own repository, used for the commit link on the home page. It is fixed on purpose: the remote
 // URL a CI checkout reports can carry credentials, so it is never read from git into a public page.
@@ -79,6 +79,7 @@ const features: Item[] = [
   ["Event crew", "/features/crew"],
   ["Email & broadcasts", "/features/email-and-broadcasts"],
   ["Feedback, certificates & reports", "/features/feedback-certificates-reports"],
+  ["Analytics", "/features/analytics"],
   ["Storage & media", "/features/storage-and-media"],
   ["Super-admin & operations", "/features/super-admin"],
   ["Branding & legal pages", "/features/instance-branding-and-legal"],

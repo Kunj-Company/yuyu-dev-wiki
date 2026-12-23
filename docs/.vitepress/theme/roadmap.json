@@ -28,7 +28,7 @@
 
     { "title": "Tenant retention policies", "detail": "Configurable retention for registrations, feedback and audit history.", "area": "Privacy", "priority": "low" },
     { "title": "Consent and policy-version records", "detail": "Only where legally required.", "area": "Privacy", "priority": "low" },
-    { "title": "Cross-event and organisation analytics", "detail": "Analytics with privacy-preserving aggregation.", "area": "Product", "priority": "low" },
+    { "title": "Organisation analytics in the machine and mobile APIs", "detail": "Organisation analytics are on the web dashboard and its CSV download only today.", "area": "Product", "priority": "low" },
     { "title": "Custom domains and organisation themes", "detail": "Organisation logos and per-event accent colours already exist.", "area": "Product", "priority": "low" },
     { "title": "Custom roles and per-action permissions", "detail": "More granular roles than the current set.", "area": "Product", "priority": "low" },
     { "title": "Automation for attendance confirmation", "detail": "For example a suggested send time, and only if organisers ask for it. It is deliberately manual today.", "area": "Product", "priority": "low" },
