@@ -64,6 +64,8 @@ Rules:
 - Display type is for event titles, the ticket, success states and Yuyu's marketing pages. Dashboards use `text-h1` at most.
 - The highlighter under a display word on Yuyu's own pages is `.yy-highlight`, built from `--yy-highlight-peach`.
 - Organiser-written rich text renders inside `.yy-prose`, which styles sanitised HTML with the same type and uses `--yy-accent-text` for links.
+- Inside charts, axis labels, legends and the counts printed above columns use `text-[11px]` (`text-[10px]` in the organisation heatmap's hour labels), smaller than any scale class. That is the only place such sizes belong, and the same numbers are always available at full size in a `title` and an `sr-only` table.
+- Analytics key figures are values, not headings: a `dd` set in Bricolage 800 with `font-display font-extrabold`, at `text-xl` inside cards and `text-3xl` for the *Live now* counts and the event group's four summary tiles. Their labels are `text-caption text-ink-muted`.
 
 ```tsx
 <div className="min-w-0">
@@ -109,6 +111,9 @@ Layouts are plain CSS grid and flex with Tailwind utilities. There is no layout 
 - Settings pages use `SettingsRow`: `md:grid-cols-[minmax(0,280px)_minmax(0,1fr)]`, a label column and a field column.
 - Detail lists use `DetailList`: `sm:grid-cols-[max-content_minmax(0,1fr)]`.
 - The badge designer uses `300px | 1fr | 272px` at `lg`.
+- The event Analytics tab and organisation analytics stack cards in a `gap-6` column and pair smaller cards in `grid gap-5 lg:grid-cols-2`, which closes up when a card has nothing to show (the group section uses `gap-4` for both). Key figures mostly sit in `grid grid-cols-2 gap-3`, widening to three or four columns from `sm`; *Live now* starts at one column, and the four group tiles widen at `lg`.
+- Wide analytics content scrolls inside its own card: the sign-up heatmaps (`min-w-[34rem]` on the event tab, `min-w-[36rem]` on organisation analytics) and the compact comparison, drop-off and source tables sit in an `overflow-x-auto` box.
+- The organisation analytics filter bar wraps (`flex flex-wrap gap-2`), and its drop-down panels are `w-[min(22rem,calc(100vw-2.5rem))]` so they never run off a 360px screen. The Views, Copy link and CSV group is pushed right with `ml-auto` and wraps under the filters on narrow screens.
 
 ## Page shells
 
