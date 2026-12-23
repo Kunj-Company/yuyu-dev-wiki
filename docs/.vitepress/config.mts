@@ -79,6 +79,7 @@ const features: Item[] = [
   ["Feedback, certificates & reports", "/features/feedback-certificates-reports"],
   ["Storage & media", "/features/storage-and-media"],
   ["Super-admin & operations", "/features/super-admin"],
+  ["Branding & legal pages", "/features/instance-branding-and-legal"],
 ];
 
 const apis: Item[] = [

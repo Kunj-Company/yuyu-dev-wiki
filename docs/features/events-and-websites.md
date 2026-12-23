@@ -1,6 +1,6 @@
 # Events and websites
 
-An `Event` is the unit almost everything else hangs off: registrations, teams, crew, check-in, judging, emails and the public website. This page covers the event record itself and how it reaches the public: the publication switch, the event website (`EventPage` and its content models), the programme with live delays, recurring series, short links, the embed and discovery. If you touch anything that decides whether an event is visible or open for sign-ups, read [Invariants](#invariants) first.
+An `Event` is the unit almost everything else hangs off: registrations, teams, crew, check-in, judging, emails and the public website. This page covers the event record itself and how it reaches the public: the publication switch, the event website (`EventPage` and its content models), the programme with live delays, recurring series, short links, the embed and discovery, and the organiser's event dashboard. If you touch anything that decides whether an event is visible or open for sign-ups, read [Invariants](#invariants) first.
 
 ## Key files
 
@@ -9,16 +9,22 @@ An `Event` is the unit almost everything else hangs off: registrations, teams, c
 | `app/actions/event.ts` | `createEvent`, `updateEvent`, `publishEvent`, `cloneEvent`, `deleteEvent`, `updateEventSlug`, `uploadEventCoverImage` |
 | `app/actions/event-website.ts` | `saveEventPage`, `showCrewSection`, highlights, speakers, sponsors, FAQs, resources, venue, tracks, sessions, `deleteWebsiteContent` |
 | `lib/core/eventProgramme.ts` | `setEventSessionDelayForUser` (shared with the mobile API), `eventWebsiteContextForUser`, `revalidateEventWebsitePaths` |
-| `lib/eventProgram.ts` | `effectiveEventProgram` (per-track delay cascade) and `conflictingTrackSessionIds` |
+| `lib/eventProgram.ts` | `effectiveEventProgram` (per-track delay cascade), `carriedLateness`, `conflictingTrackSessionIds` |
 | `app/actions/series.ts` | `createEventSeries`, `updateEventSeriesMeta`, `deleteEventSeries` |
-| `app/actions/schedule.ts` | `saveScheduleItem`, `setScheduleDelay` (series occurrence schedule) |
-| `lib/recurrence.ts` | `buildRecurrenceIcs`, `materializeInstances` (RRULE expansion via the `rrule` package) |
+| `app/actions/schedule.ts` | `saveScheduleItem`, `setScheduleDelay` (series occurrence running order) |
+| `lib/schedule.ts` | `effectiveSchedule`, `liveOccurrence`, `scheduleForOccurrence` |
+| `lib/recurrence.ts` | `isSupportedRecurrenceRule`, `buildRecurrenceIcs`, `materializeInstances` (bounded RRULE expansion in the series' time zone via the `rrule` package) |
 | `app/actions/shortLink.ts` | `createEventShortLink`, `regenerateEventShortLink` |
 | `lib/shortLink.ts` / `lib/shortLinkResolve.ts` | Code generation and shape check; `resolveShortCode`, `resolveShortLinkSegment` |
 | `lib/publicEventAccess.ts` | `resolvePublicEventAccess(ForUser)`: the single rule for who may view a public event page |
 | `lib/eventVisibility.ts` | `listedEventAudienceWhere`, `isDiscoverableEvent`, `shouldIndexPublicEvent` |
+| `lib/slug.ts` | `slugifyTitle`, `withSlugSuffix`, `isReservedEventSlug` |
+| `lib/eventDashboard/tabs.ts` | `EVENT_TABS`, `resolveTab`, `activeEventTab` for the event dashboard |
+| `app/dashboard/[orgSlug]/event/[eventId]/(overview)/page.tsx` | Event dashboard: renders only the open tab's panel |
 | `app/[orgSlug]/[eventSlug]/*` | Public event page, `schedule`, `sessions/[sessionSlug]`, `speakers/[speakerSlug]`, `check-in`, `feedback`, `projects`, `results`, `team`, OG and Twitter images |
+| `components/event/EventWebsiteShell.tsx` | Public event website renderer (sections, links, venue map) |
 | `app/[orgSlug]/i/[instanceId]/*` | Public page and schedule for a series occurrence |
+| `app/[orgSlug]/g/[groupSlug]/*` | Public event-group page (see [Event groups](#event-groups)) |
 | `app/[orgSlug]/layout.tsx`, `app/[orgSlug]/page.tsx` | Organisation page; falls back to short-link resolution when no organisation matches |
 | `app/embed/[orgSlug]/[eventSlug]/page.tsx` | Framable event card (renders the canonical event page) |
 | `proxy.ts`, `lib/env.ts` | `frame-ancestors` from `ALLOWED_EMBED_ORIGINS`; env validation of that list |
@@ -51,11 +57,19 @@ const previousStatus = await prisma.$transaction(async (tx) => {
 });
 ```
 
-Readers check both flags: `resolvePublicEventAccessForUser` (public pages, mobile public API), `reserveRsvp` and `submitRsvpCore` in `lib/rsvpCore.ts`, `resolveShortCode`, and the team cores' `isOpenForRegistration`.
+Readers check both flags: `resolvePublicEventAccessForUser` (public pages, the feedback form, mobile public API), `reserveRsvp` and `submitRsvpCore` in `lib/rsvpCore.ts`, `resolveShortCode`, and the team cores' `isOpenForRegistration`.
 
-`updateEvent` also enforces capacity and team rules under the same lock: capacity cannot drop below the current confirmed count (`countConfirmedForCapacity`, units on team events), `registrationMode` cannot change once any RSVP exists, and `teamMaxSize` cannot drop below the largest team. Saving the form clears any mobile "close sign-ups" snapshot (`registrationManuallyClosedAt` and the two `...BeforeManualClose` fields).
+`updateEvent` also enforces capacity, team, group, walk-in and per-day rules under the same lock (an explicit `FOR UPDATE`, because check-in commits read dates and time zone under `FOR KEY SHARE`):
 
-Creating events, series, clones and cover images requires a verified email (`isUserEmailVerified`). Creation, publishing, cloning, slug changes and deletion are owner/admin only (`canCreateEvent`, `canPublishEvents`).
+- Only **lowering** the capacity is checked against the current confirmed count (`countConfirmedForCapacity`, units on team events), so an audited capacity override at the door never blocks editing anything else.
+- On a "Registration and walk-in" event the capacity must stay above the places held for walk-ins.
+- `registrationMode` cannot change once any RSVP exists, and `teamMaxSize` cannot drop below the largest team.
+- An event in an event group must stay individual, public or link-only.
+- With [per-day check-in](/features/tickets-and-check-in), new dates or a new time zone must keep every existing day check-in inside the event's days. An event that no longer spans several days, with nobody checked in by day, stops per-day check-in.
+
+Saving the form also clears any mobile "close sign-ups" snapshot (`registrationManuallyClosedAt` and the two `...BeforeManualClose` fields).
+
+Creating events, series, clones and cover images requires a verified email (`isUserEmailVerified`). Creation, publishing, cloning, slug changes and deletion are owner/admin only (`canCreateEvent`, `canPublishEvents`). Event slugs `g` and `i` are reserved (`isReservedEventSlug`), because `/:orgSlug/g/...` and `/:orgSlug/i/...` are the group and occurrence routes. `deleteEvent` deletes the event and writes `EVENT_DELETED` in one batch transaction, so the audit record exists exactly when the delete happened.
 
 ### Who can see a public page
 
@@ -65,7 +79,7 @@ Creating events, series, clones and cover images requires a verified email (`isU
 2. Otherwise the event must be `PUBLISHED` and released, or the result is `allowed: false`.
 3. `INVITE_ONLY` events additionally need a signed-in user with a verified email that matches an `EventInvite` (or `SeriesInvite`) row. Knowing the URL is not an invite.
 
-`EventPrivacyType` is `PUBLIC`, `HIDDEN_LINK`, `APPROVAL_REQUIRED` or `INVITE_ONLY`. Listing (organisation page, Discover, search, sitemap indexing) uses `listedEventAudienceWhere`: `PUBLIC`, or `APPROVAL_REQUIRED` with `listedPublicly = true`. `updateEvent` forces `listedPublicly` to false for any other privacy type.
+`EventPrivacyType` is `PUBLIC`, `HIDDEN_LINK`, `APPROVAL_REQUIRED` or `INVITE_ONLY`. Listing (organisation page, Discover, search, sitemap indexing) uses `listedEventAudienceWhere`: `PUBLIC`, or `APPROVAL_REQUIRED` with `listedPublicly = true`. `updateEvent` forces `listedPublicly` to false for any other privacy type. The public feedback form follows the same audience rule (see [Feedback, certificates and reports](/features/feedback-certificates-reports)).
 
 ### Event website
 
@@ -79,19 +93,30 @@ Creating events, series, clones and cover images requires a verified email (`isU
 | Programme | `EventScheduleTrack`, `EventSession`, `EventSessionSpeaker`, `EventSpeaker` |
 | Sponsors | `EventSponsor` (`SponsorTier`) |
 
-Content items carry `ContentVisibility`; only published items render publicly. Website actions resolve the caller with `EDIT_DETAILS` (page settings, highlights, speakers, sponsors, resources, FAQs, venue) or `PUBLISH_AND_SCHEDULE` (tracks and sessions) through the event collaborator rules, then call `revalidateEventWebsitePaths`. Uploaded images (logos, speaker photos, sponsor logos, covers) must be this organisation's uploads in the right category (`isOrganisationUploadUrl(url, orgId, "event-covers" | "event-page-logos" | ...)`); see [Storage and media](/features/storage-and-media).
+Content items carry `ContentVisibility`; only published items render publicly. Website actions resolve the caller with `EDIT_DETAILS` (page settings, highlights, speakers, sponsors, resources, FAQs, venue) or `PUBLISH_AND_SCHEDULE` (tracks and sessions) through the event collaborator rules, then call `revalidateEventWebsitePaths`. Uploaded images (logos, speaker photos, sponsor logos, covers) must be this organisation's uploads in the right category (`isOrganisationUploadUrl(url, orgId, "event-covers" | "event-page-logos" | ...)`), and a replaced or removed image is deleted after the save (`releaseUploads`); see [Storage and media](/features/storage-and-media).
+
+When the page renders, speaker, sponsor, resource, crew and venue links are checked again with `safeHttpUrl`, so a stored value that is not an `http` or `https` link is shown without a link. The venue map is a Google Maps embed with `referrerPolicy="strict-origin-when-cross-origin"`, so Google receives only the site's origin, never the page URL of an unlisted event.
 
 `saveEventPage` accepts every section type once. It tolerates a form that predates `CREW` (one fewer section) and leaves the saved `CREW` row untouched in that case.
 
 ### Programme and live delays
 
-Planned session times are never rewritten. `setEventSessionDelayForUser` stores `EventSession.delayMinutes` (0 to 1440), audited as `EVENT_SESSION_DELAY_SET`. `effectiveEventProgram` sorts sessions and accumulates delays **per track**: a session's own delay shifts later sessions in the same track, never other tracks. Sessions without a track share a `"legacy-default-track"` bucket. `conflictingTrackSessionIds` reports same-track overlaps, which the dashboard shows as warnings rather than refusing.
+Planned session times are never rewritten. `setEventSessionDelayForUser` stores `EventSession.delayMinutes` (0 to 1440), audited as `EVENT_SESSION_DELAY_SET`. A session's delay is how late it runs (it overran). `effectiveEventProgram` sorts sessions and carries that lateness to later sessions **in the same track only**, and only as far as it reaches: a session starts at the later of its planned start and the previous session's effective end (`carriedLateness`), so a break, or the night between two days, absorbs a delay. Sessions without a track share a `"legacy-default-track"` bucket. `conflictingTrackSessionIds` reports same-track overlaps, which the dashboard shows as warnings rather than refusing.
 
 ### Recurring series
 
-`createEventSeries` builds an ICS string (`DTSTART` plus `RRULE`) with `buildRecurrenceIcs`, expands it with `materializeInstances` and, in one transaction, creates the `EventSeries` and its `EventInstance` rows. Expansion defaults to 48 occurrences within 366 days (hard cap 500); a rule that yields nothing is refused. Each occurrence has its own RSVP list (`RSVP.eventInstanceId`), schedule (`EventScheduleItem`) and public page `/:orgSlug/i/:instanceId`. Series capacity, privacy and status live on `EventSeries`.
+`createEventSeries` builds an ICS string (`DTSTART` plus `RRULE`) with `buildRecurrenceIcs`, expands it with `materializeInstances` and, in one transaction, creates the `EventSeries` and its `EventInstance` rows. Each occurrence has its own RSVP list (`RSVP.eventInstanceId`), running order (`EventScheduleItem`) and public page `/:orgSlug/i/:instanceId`. Series capacity, privacy and status live on `EventSeries`.
 
-Series stay individual: the series validators refuse team settings, and crew, judging and attendance confirmation are one-off-event features.
+- **Accepted rules** (`isSupportedRecurrenceRule`): `DAILY`, `WEEKLY`, `MONTHLY` and `YEARLY`, with only `INTERVAL`, `COUNT` (up to 500), `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`, each once and in range. Other rules get a field error.
+- **Bounded expansion.** Expansion defaults to 48 occurrences within 366 days (hard cap 500). The period walk is folded into one bounded pass that stops after 50,000 periods or 250 ms, so a rule whose parts never match (30 February) cannot stall the server. A rule that yields no dates is refused with a message that explains the one-year window.
+- **Time zones and daylight saving.** The rule is expanded in the series' own wall-clock time, then each occurrence is converted to its real instant, so a weekly 18:00 stays at 18:00 local time across daylight-saving changes. A time in the spring-forward gap moves forward by the gap (02:30 becomes 03:30). A repeated autumn time resolves to the first of the two. Existing occurrences are not rewritten.
+- **Running orders per occurrence.** Items are entered once, as times on one date. `scheduleForOccurrence` shows them at the same local times on every date, in the series' time zone. `setScheduleDelay` (0 to 1440, so negative delays are refused) records the delay against the occurrence in progress, or else the next one (`EventScheduleItem.delayInstanceId`, `liveOccurrence`), and the delay counts only on that occurrence. Breaks absorb delays as in the one-off programme. Audited as `EVENT_SCHEDULE_DELAY_SET` with the occurrence id.
+
+Series stay individual: the series validators refuse team settings, and crew, judging, attendance confirmation, per-day check-in and event groups are one-off-event features.
+
+### Event groups
+
+An event group puts several one-off events (the days and workshops of a conference) behind one public page, `/:orgSlug/g/:groupSlug`, where one booking registers people for several events and each person gets a pass with one QR code. Each grouped event keeps its own places, waitlist, guest list and check-in, and refuses registrations outside the group (`PASS_REQUIRED`). Once the group is published, the grouped event's own page links to the group page instead of a closed registration button; an unpublished group keeps the closed state, so it is never revealed. The rules, passes, walk-in entry and scanning are specified in Yuyu's [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md) (core in `lib/core/eventGroups.ts`, `lib/core/groupPasses.ts`, `lib/core/walkInEntry.ts`).
 
 ### Short links
 
@@ -106,6 +131,14 @@ Series stay individual: the series validators refuse team settings, and crew, ju
 
 `/discover`, `/search` and `GET /api/search` list only events that pass `isDiscoverableEvent`. `shouldIndexPublicEvent` uses the same rule for crawler indexing.
 
+### Event dashboard
+
+`/dashboard/:orgSlug/event/:eventId` has the tabs Overview, Guests, Event page, Emails, Check-in, Judging, Feedback, Analytics and Settings (`EVENT_TABS`). Judging appears only on events that use judging. The server page renders **only the open tab's panel**: the tab bar navigates to `?tab=` and shows a skeleton while the server renders that panel, so a large event no longer loads every registration for every tab. Deep links and `?sub=` work as before, the old ids `details`, `registration` and `invites` map to their new homes, and an unknown or hidden `?tab=` opens Overview (`activeEventTab`).
+
+::: info Pending
+Caching the Judging tab's ranking and progress aggregates for large hackathons is proposed in Yuyu issue #120 and is not merged. Today they are computed each time the Judging tab is opened.
+:::
+
 ## Invariants
 
 - **Publication is one switch.** `Event.status = PUBLISHED` and `EventPage.isPublished` change together in one transaction. Never write one without the other. Enforced by the three writers above; covered by `tests/unit/event-publishing.test.ts`, `tests/integration/publish-event.db.test.ts` and `tests/e2e/event-visibility.spec.ts`.
@@ -113,7 +146,9 @@ Series stay individual: the series validators refuse team settings, and crew, ju
 - **Listings use `listedEventAudienceWhere`.** Combine it with `AND` so it does not clash with a search `OR`. Do not hand-roll a `privacyType: PUBLIC` filter.
 - **Short codes never reveal hidden events.** Every failure mode of resolution returns the same 404. Covered by `tests/integration/short-links.db.test.ts` (resolution for every non-published status) and `tests/e2e/short-links.spec.ts`.
 - **Capacity edits run under the event lock.** `updateEvent` takes `FOR UPDATE` before counting, like every other capacity change (see [Registration and RSVP](/features/registration-and-rsvp)).
-- **Planned programme times are immutable.** Delays are stored separately and applied per track at read time.
+- **Planned programme times are immutable.** Delays are stored separately and applied per track (or per occurrence for series) at read time.
+- **Repeat rules are validated and expansion is bounded.** New rule parts must be added to `RULE_PARTS` deliberately, and expansion must stay inside the period and time guard.
+- **Render-time link checks stay.** Stored website links go through `safeHttpUrl` when rendered, even though they were validated on save.
 - **Webhooks fire after commit.** `event.published` and `event.cancelled` are emitted with `emitWebhookEvent` after the transaction, and only on a real status change.
 
 ## Making changes
@@ -129,11 +164,13 @@ Series stay individual: the series validators refuse team settings, and crew, ju
 **Add a website content type**
 
 1. Add the model with `eventId` and `ContentVisibility`; add an `EventPageSectionType` value if it needs its own section (record the new enum value in the release rollback notes).
-2. Add a `save...` action in `app/actions/event-website.ts` that resolves context with `EDIT_DETAILS`, validates with Zod, checks upload URLs and calls `revalidateEventWebsitePaths`.
-3. Extend `deleteWebsiteContent` and the public page renderer, filtering to published items.
+2. Add a `save...` action in `app/actions/event-website.ts` that resolves context with `EDIT_DETAILS`, validates with Zod, checks upload URLs, calls `releaseUploads` for replaced images and calls `revalidateEventWebsitePaths`. Add any new image column to `IMAGE_COLUMNS` in `lib/uploadCleanup.ts`.
+3. Extend `deleteWebsiteContent` and the public page renderer, filtering to published items and passing links through `safeHttpUrl`.
 4. `saveEventPage` validates the section list against `Object.values(EventPageSectionType)` and allows exactly one missing type (forms opened before `CREW` existed). A new section type means older open forms send two fewer, so revisit that `.min(...)` bound and keep the "missing row is left untouched" behaviour.
 
 **Add a new public surface for events**: start from `resolvePublicEventAccess` and return `notFound()` on `allowed: false`. Never return a different status code for "exists but hidden".
+
+**Add an event dashboard tab**: add it to `EVENT_TABS` in `lib/eventDashboard/tabs.ts` and a case in `activePanel` in the overview page, loading only that panel's data.
 
 ## Testing
 
@@ -143,13 +180,15 @@ Series stay individual: the series validators refuse team settings, and crew, ju
 | `tests/unit/public-event-access.test.ts`, `security-visibility.test.ts` | Access and listing rules |
 | `tests/unit/short-link.test.ts`, `short-link-actions.test.ts`, `short-link-resolve.test.ts` | Code shape, actions, resolution |
 | `tests/unit/event-program.test.ts`, `event-session-delay-actions.test.ts`, `event-session-track-actions.test.ts`, `event-website-release-actions.test.ts` | Programme and website actions |
-| `tests/unit/recurrence-safety.test.ts`, `format-recurrence.test.ts` | RRULE expansion |
+| `tests/unit/recurrence-safety.test.ts`, `recurrence-timezone.test.ts`, `format-recurrence.test.ts` | Rule checks, bounded expansion, daylight saving |
+| `tests/unit/schedule.test.ts`, `tests/integration/series-schedule.db.test.ts` | Series running orders and per-occurrence delays |
+| `tests/unit/event-dashboard-active-tab.test.ts` | Tab resolution for the event dashboard |
 | `tests/integration/publish-event.db.test.ts`, `short-links.db.test.ts`, `collaborator-permissions.db.test.ts` | Publication, short links, grants refused for publish and short links |
 | `tests/e2e/event-visibility.spec.ts`, `short-links.spec.ts`, `series-occurrence.spec.ts` | Browser flows |
 
 ```bash
-npx vitest run tests/unit/event-publishing.test.ts tests/unit/short-link-resolve.test.ts
-npm run test:integration -- tests/integration/publish-event.db.test.ts tests/integration/short-links.db.test.ts
+npx vitest run tests/unit/event-publishing.test.ts tests/unit/short-link-resolve.test.ts tests/unit/recurrence-timezone.test.ts
+npm run test:integration -- tests/integration/publish-event.db.test.ts tests/integration/short-links.db.test.ts tests/integration/series-schedule.db.test.ts
 npx playwright test tests/e2e/event-visibility.spec.ts tests/e2e/short-links.spec.ts
 ```
 
@@ -158,6 +197,7 @@ Integration tests need a disposable `TEST_DATABASE_URL`; see [Testing](/referenc
 ## Further reading
 
 - [FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md) and [ROUTES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/ROUTES.md) in the repo handbook
+- [EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md) for event groups, passes and walk-in entry
 - [Permissions](/architecture/permissions) for `EDIT_DETAILS` and `PUBLISH_AND_SCHEDULE`
 - [Registration and RSVP](/features/registration-and-rsvp)
 - [Webhooks](/api/webhooks) for `event.published` and `event.cancelled`
