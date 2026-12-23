@@ -6,7 +6,7 @@ Yuyu's two mobile clients live in their own repositories, `yuyu-android` and `yu
 They are not stable, and you use them at your own risk. To try a prebuilt Android app, or to see the iOS status, go to [Download the mobile apps](/build/download-apps).
 :::
 
-Facts here come from each repository's `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/` and build files, read at their `main` branches as of 23 December 2026: `yuyu-android` at `96cc8a9` (23 December 2026) and `yuyu-ios` at `6518519` (21 October 2026). Meanwhile the server moved from mobile contract 1.0.0 to 1.5.0 and shipped a security release. Android `main` has caught up with the attendee side of that, and iOS has not changed since October. See [What the apps have not caught up with](#what-the-apps-have-not-caught-up-with). To write your own client instead, see [Build a client app](/build/client-apps).
+Facts here come from each repository's `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/` and build files, read at their `main` branches as of 23 December 2026: `yuyu-android` at `96cc8a9` (23 December 2026) and `yuyu-ios` at `6518519` (21 October 2026). Meanwhile the server moved from mobile contract 1.0.0 to 1.6.0 and shipped a security release. Android pull request #11 (`42efabe`, merged later on 23 December 2026) added the 1.6.0 device token; the rest of this page describes `96cc8a9`. Android `main` has caught up with the attendee side of that, and iOS has not changed since October. See [What the apps have not caught up with](#what-the-apps-have-not-caught-up-with). To write your own client instead, see [Build a client app](/build/client-apps).
 
 ## What the apps cover
 
@@ -150,13 +150,14 @@ The compose file mirrors Yuyu's `compose.staging.yml` and sets `CI=true` with `A
 
 The server's contract is additive, so both apps keep working against current Yuyu. The table says, for each server change, what an app should do and where each app's `main` stands on 23 December 2026. The server's `CHANGELOG.md` upgrade notes list the first three for the Android app.
 
-Android pull request [#10](https://github.com/Kunj-Company/yuyu-android/pull/10), merged on 23 December 2026, copied the server's contract 1.5.0 into the app and covered the attendee side. It is in the `latest` pre-release (built from `96cc8a9`), not in the `v0.1.0` release.
+Android pull request [#10](https://github.com/Kunj-Company/yuyu-android/pull/10), merged on 23 December 2026, copied the server's contract 1.5.0 into the app and covered the attendee side. It is in the `latest` pre-release (built from `96cc8a9`), not in the `v0.1.0` release. Pull request [#11](https://github.com/Kunj-Company/yuyu-android/pull/11), merged the same day, copied contract 1.6.0 and adopted the device token.
 
 | Server change | What the app should do | Where the apps stand |
 | --- | --- | --- |
 | A guest registration (no sign-in) answers `rsvpId: ""` and `ticketToken: null`, and the ticket is only emailed | Say "Check your email" instead of showing a ticket, and do not store the empty id | Android `main`: done (#10). iOS: not yet |
 | Invite-only feedback needs the bearer, a certificate token comes back only for the signed-in person's own registration, and a typed email gets an emailed link | Send the bearer on `GET …/feedback` and on `POST /api/feedback`, and explain the emailed certificate link | Android: its `AuthInterceptor` adds the bearer to every request to its server, and #10 added personal feedback links and the certificate notices. iOS sends the bearer on the form but not on `POST /api/feedback` (`auth: .none` in `Endpoints.swift`). Older builds still work for public events |
 | Contract 1.4.0: roster rows carry `ticketTokenHash` and `passScanCodeHash`, and the raw codes are deprecated | Match scans against the server's hashes and store no raw codes | Not yet in either app. Android stores a SHA-256 of the raw `ticketToken` that it computes itself, and does not match pass codes offline. The server removes the raw fields after the Android release that matches hashes |
+| Contract 1.6.0: `deviceToken` on every `Session`, sent back as `X-Yuyu-Device-Token` on password sign-in | Store the token per account and send it on password sign-in, so attempts on the account from elsewhere can't pause the owner's sign-in | Android `main`: done (#11). iOS: not yet; it keeps signing in, but without the exemption |
 | Contract 1.5.0: optional `Idempotency-Key` on broadcasts | Send one key per message | Not yet in either app |
 | Contract 1.3.0: the event-group link, and the `PASS_REQUIRED` code | Link the group page | Android `main`: done (#10). iOS: not yet |
 | Contracts 1.1.0 and 1.2.0: per-day check-in and the main-entry note | Optional | Not yet in either app. Unknown fields are ignored |
@@ -169,7 +170,7 @@ Android pull request [#10](https://github.com/Kunj-Company/yuyu-android/pull/10)
 Both repositories follow a feature-branch flow, keep UI text UI-safe, and ask you to read their agent guidance first: `README.md` and the module map on Android, `AGENTS.md` on iOS (`CLAUDE.md` there only points to `AGENTS.md`). A change to the API contract starts in the Yuyu repository (see [Extend the APIs](/guides/extend-the-apis)), then both apps pick up the new spec and fixtures.
 
 ::: warning Differences to know about
-- **Contract copies.** Each app keeps its own copy of the contract. On Android `main` (`96cc8a9`) the copy of `docs/mobile-api.openapi.yaml` and all 26 files in `docs/mobile-api-fixtures/` match the server's at `1.5.0`. The iOS spec and fixtures still lag the server's: they predate the team, judging, per-day and event-group additions. Run the sync before you add a feature.
+- **Contract copies.** Each app keeps its own copy of the contract. On Android `main` at `96cc8a9` the copy of `docs/mobile-api.openapi.yaml` and all 26 files in `docs/mobile-api-fixtures/` matched the server's at `1.5.0`, and #11 moved the spec and the session fixture to `1.6.0`. The iOS spec and fixtures still lag the server's: they predate the team, judging, per-day and event-group additions. Run the sync before you add a feature.
 - **Dev-server branch check.** `scripts/dev-server.sh` expects the Yuyu checkout to be on branch `v1-design-overhaul` and only warns otherwise. Yuyu's `AGENTS.md` says that branch was retired after the V1 release, so use `main` and ignore the warning.
 - **Two sets of demo accounts.** Demo mode inside the app (`demo@yuyu.app`) and the seeded dev server (`organiser@example.com` and others) are separate.
 :::

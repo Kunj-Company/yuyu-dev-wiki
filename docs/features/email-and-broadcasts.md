@@ -35,14 +35,14 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `email-verification` | Sign-up and resend | yes | account |
 | `password-reset` | Forgot password | yes | account |
 | `collaborator-invite` | Event collaborator invites | yes | account |
-| `rsvp-confirmation` | RSVP confirmed (carries an `.ics` invite) | yes | transactional, or guest sign-up when `guestInitiated` |
-| `rsvp-status` | Approval, waitlist and other status changes | when the payload has `checkInToken` | transactional |
+| `rsvp-confirmation` | RSVP confirmed (carries an `.ics` invite). An optional `children` list of ticket tokens lists a parent's children, and `childrenNotAdded` says children in a repeat request were not added | yes | transactional, or guest sign-up when `guestInitiated` |
+| `rsvp-status` | Approval, waitlist and other status changes, once per family with an optional `children` list | when the payload has `checkInToken` | transactional |
 | `registration-sign-in` | The signed-out form was used with an address that belongs to an account | | guest sign-up |
 | `group-booking` | One email per event-group booking | yes | transactional |
 | `team-created`, `team-member-added` | Team registration | yes | transactional |
 | `submission-link` | Hackathon submission link | yes | transactional |
 | `submission-received` | Hackathon receipt (opt-in per event) | | transactional |
-| `feedback-certificate` | Certificate feedback sent with a typed address that matches an eligible registration | no (the signed link is made at send time) | transactional |
+| `feedback-certificate` | Certificate feedback sent with a typed address that matches an eligible registration | no (the signed link is made at send time) | guest sign-up |
 | `mfa-lockout-notice` | Second-factor code entry was paused (no link or code) | | transactional |
 | `event-broadcast-test` | Broadcast test to the sender's own inbox | | transactional |
 | `event-invite` | Invite-only event invitations | | bulk |
@@ -60,7 +60,7 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 
 1. **Account kinds first** (`ACCOUNT_OUTBOX_KINDS`: `password-reset`, `email-verification`, `collaborator-invite`), oldest first, so a burst of sign-up confirmations can never hold back someone trying to sign in.
 2. **Everything else takes turns between organisations.** Each message carries `OutboxMessage.organisationId` (rows without one form one group). The query takes each organisation's oldest message, then each one's second, and so on. Within a turn, lower tiers (below) go first across organisations, then the organisation served least recently (the `DeliveryTurn` table, queue `email`), then the oldest message.
-3. **Tiers** order each organisation's own queue (which message is its first, second and so on) and the messages within one turn: transactional kinds, then guests' own sign-up confirmations (`rsvp-confirmation` with `guestInitiated`) and `registration-sign-in` notices, then the bulk kinds (`BULK_OUTBOX_KINDS`).
+3. **Tiers** order each organisation's own queue (which message is its first, second and so on) and the messages within one turn: transactional kinds, then mail caused by a public form (guests' own sign-up confirmations, `rsvp-confirmation` with `guestInitiated`, `registration-sign-in` notices and `feedback-certificate` links), then the bulk kinds (`BULK_OUTBOX_KINDS`).
 
 So one organisation's backlog, such as a large broadcast or a flood of anonymous sign-ups, only delays that organisation's own mail. Organisation webhooks take turns the same way on their own timer, beside the email drain (see [Webhooks](/api/webhooks)).
 

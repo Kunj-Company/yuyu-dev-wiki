@@ -20,12 +20,13 @@ yuyu/
 ├── public/               Brand assets, images, help screenshots
 ├── types/                next-auth.d.ts (Auth.js type augmentation)
 ├── proxy.ts              Next.js 16 proxy: rate limits, CSP nonce, method, path and Server Action origin checks
-├── instrumentation.ts    Production env validation, ops alert forwarding, outbox worker start, super-admin authenticator warning
+├── instrumentation.ts    Production env validation (exits on a refused configuration), ops alert forwarding, outbox worker start, super-admin authenticator warning
 ├── next.config.ts        Standalone output, headers, MDX, Server Actions config
 ├── Dockerfile            Stages: deps → migrator → builder → runner
 ├── docker-compose.yml    Local PostgreSQL 16 only (development, bound to 127.0.0.1)
 ├── compose.staging.yml   Isolated staging stack, not a production topology
-└── local.sh              macOS Homebrew helper (start | stop | restart | status)
+├── local.sh              macOS Homebrew helper (start | stop | restart | status)
+└── LICENSE               GNU AGPL v3.0 only (AGPL-3.0-only)
 ```
 
 ## `app/`
@@ -35,7 +36,7 @@ yuyu/
 | `app/(auth)/` | `/login`, `/reset-password`, `/verify-email` |
 | `app/[orgSlug]/` | Public organisation page, and under `[eventSlug]/` the event page, `schedule`, `sessions`, `speakers`, `feedback` (with `feedback/certificate`, the emailed certificate link), `projects`, `results`, `check-in` (PIN station), `team` (join link). `i/` holds series instances and `g/[groupSlug]` the public event-group page |
 | `app/account/` | Profile, `registrations`, `organisations`, `security`, `teams`, `submissions` |
-| `app/dashboard/` | Organisation dashboard: `(home)` (the landing page), `security`, and `[orgSlug]/` with `(overview)`, `event/[eventId]`, `groups` (event groups), `members`, `series`, `settings`, plus `org/new` |
+| `app/dashboard/` | Organisation dashboard: `(home)` (the landing page), `security`, and `[orgSlug]/` with `(overview)`, `analytics` (organisation analytics), `event/[eventId]`, `groups` (event groups), `members`, `series`, `settings`, plus `org/new` |
 | `app/super-admin/` | Instance admin pages, including `settings/legal` for the privacy policy and terms. Every `page.tsx` calls `await requireSuperAdminMfa()` |
 | `app/super-admin-mfa/` | The TOTP step-up prompt |
 | `app/ticket/`, `team/`, `submit/`, `attend/`, `crew/`, `join/`, `pass/` | Capability-link pages opened by bearer tokens. `pass/` holds the event-group pass (`[viewToken]`), its manage page (`manage/[token]`) and **Print all passes** (`print/[tokens]`) |
@@ -54,7 +55,7 @@ yuyu/
 | `api/rsvp`, `api/feedback`, `api/search`, `api/help` | Public JSON endpoints and the help search index. `api/feedback/certificate/claim` redeems an emailed certificate link |
 | `api/ticket/[token]/{download,status,events}` | Ticket download, check-in state, SSE stream |
 | `api/check-in/station` | PIN door station operations |
-| `api/exports/{account,events}` | Audited CSV and JSON exports |
+| `api/exports/{account,events,orgs}` | Audited CSV and JSON exports, including the organisation analytics CSV (`api/exports/orgs/[orgSlug]/analytics`) |
 | `api/reports/{event,instance}` | PDF reports |
 | `api/uploads/[...key]` | Application-controlled asset delivery |
 | `api/instance-logo/[file]` | The instance logo for emails and share images |
@@ -63,6 +64,7 @@ yuyu/
 | `api/health`, `api/health/db` | Liveness, and readiness behind `HEALTHCHECK_SECRET` |
 | `api/internal/outbox` | Scheduler trigger behind `CRON_SECRET` |
 | `api/client-errors` | Browser crash reports (same-origin only, body capped at 4 KiB, `204`) |
+| `api/visits` | Cookieless page visit beacon (same-origin only, body capped at 2 KiB, always an empty `204`) |
 
 ## `lib/`
 
@@ -73,22 +75,25 @@ Business rules live here, not in components or actions.
 | `lib/core/*` | Mutation cores: check-in, check-in days, check-in lists, RSVP lifecycle/admin/cancel, teams, crew, judging, submissions, broadcasts, attendance check, programme, feedback settings, registration window, saved views, account profile and security, plus event groups (`eventGroups`, `groupPasses`, `passScan`, `passMainEntry`, `mainEntryNote`, `walkInEntry`, `walkInSettings`, `groupPersonalData`) |
 | `auth.ts`, `authAdapter.ts`, `credentialsAuth.ts`, `googleSignIn.ts`, `mfa.ts`, `reauth.ts`, `superAdminMfa.ts` | Authentication |
 | `webSession.ts`, `sessionCookieName.ts`, `signOut.client.ts` | Server-side web sessions: each sign-in is a `Session` row (digest only), ended on sign-out. The cookie is `__Host-yuyu.session-token.v2` on HTTPS. Every sign-out goes through `signOut.client.ts`, which first clears saved offline rosters |
-| `knownDevice.ts`, `mfaLockout.ts`, `superAdminPosture.ts` | Sign-in protection: the signed known-device cookie that skips only the account-wide sign-in ceiling, the per-account pause after wrong two-step codes, and the warning when the super-admin has no authenticator |
+| `knownDevice.ts`, `mfaLockout.ts`, `superAdminPosture.ts` | Sign-in protection: the signed known-device cookie (and the mobile apps' `deviceToken`) that skips only the account-wide sign-in ceiling, the per-account pause after wrong two-step codes, and the warning when the super-admin has no authenticator |
 | `permissions.ts`, `eventAccess.ts`, `dashboardGuards.ts`, `judgingAccess.ts`, `dashboardAttendeeScope.ts` | Authorisation and guards. `dashboardAttendeeScope.ts` decides which attendee data the dashboard home and organisation overview show each viewer |
 | `memberInviteCleanup.ts`, `organisationInviteToken.ts` | Membership: unused invites stop working when their creator loses the role, and organisation invite links are stored as SHA-256 digests |
-| `validators.ts`, `passwordPolicy.ts` | Zod schemas for boundary input |
+| `zod/*`, `validators.ts`, `passwordPolicy.ts`, `nulCharacter.ts`, `phone.ts`, `phoneCountries.ts` | Zod schemas for boundary input. Import `z` from `@/lib/zod`, which refuses NUL characters; `phone.ts` is the shared phone rule |
 | `rsvpCore.ts`, `rsvpCapacity.ts`, `eventPlaces.ts`, `teamUnits.ts`, `registrationFields.ts`, `registrationCutoff.ts`, `rsvpPublicResult.ts`, `transactionBusy.ts` | Registration engine. `eventPlaces.ts` holds shared place counting and waitlist promotion, `rsvpPublicResult.ts` the minimal public answer, and `transactionBusy.ts` turns a lock or pool timeout into "Registration is busy" |
 | `eventGroupRules.ts`, `passTokens.ts`, `passPaths.ts`, `groupBookingPlaces.ts`, `guardianConsent.ts`, `activityOverlap.ts`, `walkInRules.ts`, `mainEntryNoteRules.ts`, `offlineBookingKey.ts` | Event groups and passes (`docs/EVENT_GROUPS.md`) |
+| `childRegistration.ts`, `familyUnits.ts` | Parents registering their own children, and families moving as one unit |
+| `judgingCache.ts` | Per-event cache of the organiser judging aggregates on large hackathons |
 | `checkInMutations.ts`, `ticketCheckInEvents.ts`, `ticketStreamRegistry.ts`, `checkInStation.ts`, `stationPrivacy.ts`, `stationProofSignature.ts`, `checkInLists.ts`, `offline-checkin.client.ts` | Check-in and realtime. `ticketStreamRegistry.ts` caps open live ticket streams, and `stationPrivacy.ts` decides what the PIN station may show |
 | `checkInDays.ts`, `checkInDayPicker.ts`, `checkInDayState.ts`, `dayCheckInSnapshot.ts` | Separate check-in for each day (`docs/DAILY_CHECK_IN.md`). `checkInDays.ts` is shared with the offline client |
 | `outbox.ts`, `outboxWorker.ts`, `deliveryTurn.ts`, `email/*`, `broadcastTemplate.ts`, `mailboxKey.ts` | Email. `deliveryTurn.ts` makes email and webhook deliveries take turns between organisations, `email/sendRate.ts` paces sending, `email/personName.ts` decides whether a name is printed, and `mailboxKey.ts` keys per-mailbox sign-up limits |
 | `webhooks/*` | Emit, delivery, signature, secrets, URL safety, payloads |
 | `api/v1/*` | Machine API credentials, scopes, handler, schemas |
 | `mobile/*`, `mobileAuth.ts` | Mobile API |
-| `eventDashboard/*` | Server-side loaders and the capability object for the event dashboard |
+| `eventDashboard/*` | Server-side loaders and the capability object for the event dashboard, including the Analytics tab's loaders (`eventDashboard/analytics.ts`) |
+| `orgAnalytics.ts`, `orgAnalyticsMetrics.ts`, `pageAnalytics/*`, `featureAdoption.ts` | Organisation analytics, cookieless page visit counting, and the super-admin Adoption page (see [Analytics](/features/analytics)) |
 | `rateLimit.ts`, `redisOptions.ts`, `rateLimitIdentity.ts`, `clientIp.ts` | Rate limiting (Redis, in-memory fallback in development). `clientIp.ts` reads the client address from trusted proxy hops only and groups IPv6 by /64. `rateLimitIdentity.ts` lets `proxy.ts` limit a verified user or unlocked station instead of a shared venue address |
 | `sameOriginGuard.ts`, `boundedBody.ts`, `reservedSlugs.ts` | Request guards: same-origin JSON for cookie route handlers, request bodies capped per route (`413`), and organisation slugs that would shadow a built-in route |
-| `instanceSettings.ts`, `instanceConfigSecrets.ts`, `opsAlerts.ts`, `retention.ts`, `audit.ts`, `env.ts`, `buildInfo.ts` | Operations and configuration. `buildInfo.ts` reports the `YUYU_BUILD_SHA` an image was built from |
+| `instanceSettings.ts`, `instanceConfigSecrets.ts`, `opsAlerts.ts`, `retention.ts`, `audit.ts`, `env.ts`, `buildInfo.ts`, `openSource.ts` | Operations and configuration. `buildInfo.ts` reports the `YUYU_BUILD_SHA` an image was built from; `openSource.ts` holds the repository links, the author credit and `SOURCE_CODE_URL` parsing |
 | `instanceBranding.ts`, `instanceBrandingSettings.ts`, `hostingCredit.ts`, `hostingCreditSettings.ts`, `privacyPolicy.ts`, `privacySettings.ts`, `legalPages.ts`, `legalMarkup.ts`, `termsOfUse.ts`, `termsSettings.ts` | Instance branding and home page, hosting credit, and the editable privacy policy and terms |
 | `storage/index.ts`, `imageValidation.ts`, `uploadUrl.ts`, `uploadCleanup.ts`, `imageWork.ts`, `instanceLogoImage.ts`, `og/render.tsx` | Media. `uploadCleanup.ts` deletes replaced and unused uploads (a new image column must be added to `referencedUploadKeys`), and `imageWork.ts` limits heavy image work to two slots per process |
 | `timeZone.ts`, `recurrence.ts`, `sqlTimestamp.ts`, `format/*` | Dates. Build `Intl` formatters through `format/intlCache.ts` |
@@ -97,7 +102,7 @@ Business rules live here, not in components or actions.
 
 ## `components/`
 
-Grouped by product area (`account`, `checkin`, `event-dashboard`, `event-groups`, `group-passes`, `legal`, `rsvp`, `super-admin`, `ticket`, `webhooks` and others). `components/chrome/` holds the site and app shell (header, footer, instance branding, hosting credit). Two directories are shared:
+Grouped by product area (`account`, `analytics` (the page visit beacon and card), `checkin`, `event-dashboard`, `event-groups`, `group-passes`, `legal`, `org-analytics`, `rsvp`, `super-admin`, `ticket`, `webhooks` and others). `components/chrome/` holds the site and app shell (header, footer, instance branding, hosting credit). Two directories are shared:
 
 - `components/ui/`: labelled primitives built on Radix (`button`, `dialog`, `field`, `select`, `tabs`, `table`, `menu`, `color-picker`, ...). Use these instead of raw elements. See [Frontend](/architecture/frontend).
 - `components/brand/`: the dot-sign brand (`DotMark`, `DotLockup`, `DotFace`, `DotIcon`, `DotLoader`).
@@ -157,4 +162,4 @@ Server-only modules start with `import "server-only";` (for example `lib/emailVe
 
 ## About these docs
 
-These docs were verified against [twilighty-abhi/yuyu](https://github.com/twilighty-abhi/yuyu/tree/b770fe66) at commit `b770fe66` (December 2026; first verified at `b223291` in November). File paths on every page are relative to the repository root. Where the repository's own `docs/` handbook goes deeper, the page links to it, and `prisma/schema.prisma` is the authoritative source for the data model. The [component library](/library/index.html) is a snapshot of Yuyu's components from the same commit.
+These docs were verified against [twilighty-abhi/yuyu](https://github.com/twilighty-abhi/yuyu/tree/21952ef7) at commit `21952ef7` (24 December 2026; earlier at `b770fe66`, and first at `b223291` in November). File paths on every page are relative to the repository root. Where the repository's own `docs/` handbook goes deeper, the page links to it, and `prisma/schema.prisma` is the authoritative source for the data model. The [component library](/library/index.html) is a snapshot of Yuyu's components from `d9ad9729`; no component changed between that commit and `21952ef7`.

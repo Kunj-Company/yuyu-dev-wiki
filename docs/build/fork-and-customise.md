@@ -4,8 +4,8 @@ Forking is the right choice when you want Yuyu under your own name, with changes
 
 ## Check the licence first
 
-::: warning There is no licence file
-The repository has no `LICENSE` file. The Yuyu `README.md` ends with: "No license file is currently included. Do not redistribute the project as open source until a license is added." The app footer and `lib/openSource.ts` call the repository open source, but without a licence no one has been granted a right to copy, modify or redistribute the code beyond what GitHub's own terms allow for a public repository. This is not legal advice. Ask the maintainers, in [GitHub Discussions](https://github.com/twilighty-abhi/yuyu/discussions), for explicit permission before you run a public fork, redistribute it, or ship a derived product.
+::: warning Yuyu is AGPL-3.0-only
+Yuyu is licensed under the GNU Affero General Public License, version 3 only (SPDX `AGPL-3.0-only`), Copyright (C) 2026 Abhiram. The full text is `LICENSE` in the repository; `package.json`, the Docker image labels (`org.opencontainers.image.licenses`) and the Helm chart carry the identifier, and the images ship the text at `/app/LICENSE`. Section 13 of the licence matters for a fork: anyone who runs a **modified** version as a network service must offer its users the corresponding source code of that version. Set `SOURCE_CODE_URL` to the public repository or archive that holds your version (see [Source code link](#source-code-link) below). This is not legal advice.
 :::
 
 `CONTRIBUTING.md` adds a product boundary that a fork should keep or consciously give up: Yuyu is for **free** events, and "contributions that add payments, ticket sales, ads or third-party trackers won't be accepted". The privacy claims in the README and `docs/SECURITY.md` (no advertising trackers, self-hosted fonts, no third-party font CDN at runtime) are things your users will assume of a Yuyu-derived product.
@@ -46,10 +46,16 @@ Yuyu's own identity is the **dot sign**: a 5 by 5 grid of round dots drawing a "
 | Sender name | `DEFAULT_EMAIL_FROM` in `lib/instanceSettings.ts` (`Yuyu Events <noreply@localhost>`), or set the sender in **Super admin → Settings** or `EMAIL_FROM` | The saved value wins, then `EMAIL_FROM`, then the default |
 | Email design | `lib/email/`, `public/brand/email-lockup.png` | Emails build the lockup URL from `NEXT_PUBLIC_BASE_URL` with `alt="Yuyu"` |
 | Embed credit | `EmbedCredit` in `components/chrome/SiteFooter.tsx` | The text is "Free event, powered by Yuyu" |
-| Footer, project links | `components/chrome/SiteFooter.tsx`, `lib/openSource.ts` (`GITHUB_REPO` and the issue, discussion and contributing URLs) | The default hosting credit names the maintainers' hosting company. Hide or replace it in **Super admin → Settings → Hosting credit**, or change the default in `lib/hostingCredit.ts` |
+| Footer, project links | `components/chrome/SiteFooter.tsx`, `lib/openSource.ts` (`GITHUB_REPO`, the issue, discussion, contributing and licence URLs, and `AUTHOR_NAME`/`AUTHOR_URL` for the "Built by" credit) | The site and event footers credit the author ("Built by Abhiram"). The default hosting credit names the maintainers' hosting company. Hide or replace it in **Super admin → Settings → Hosting credit**, or change the default in `lib/hostingCredit.ts`. The **Source code** link follows `SOURCE_CODE_URL`, not `GITHUB_REPO` |
 | Marketing and legal pages | `app/about/`, `app/features/`, `app/privacy/`, `app/terms/`, `components/landing/`, `components/legal/`, `lib/privacyPolicy.ts`, `lib/termsOfUse.ts` | These are the maintainers' words and legal terms. Rewrite them, in code or with **Super admin → Settings → Legal pages**. Do not publish the originals under your name |
 | Help content | `content/help/` (`manifest.ts`, MDX articles) | About 140 files under `app`, `components`, `lib` and `content` mention "Yuyu" in total, so search before you ship. Follow `content/help/README.md`: British English, no file names in public sections, and run `npx vitest run tests/unit/help-content.test.ts` after edits |
 | Mobile app identity | The `yuyu-android` and `yuyu-ios` repositories | Package `com.twilighty.yuyu`, the default App Links host `yuyu.idliapps.com` and the iOS `bundleIdPrefix` are the maintainers'. See [Android and iOS apps](/build/mobile-apps) |
+
+### Source code link
+
+Every public page and the dashboard link **Source code**: the site footer, the event footer (Privacy · Terms · Source code · Hosted on) and the dashboard account menu (`components/chrome/SourceCodeLink.tsx`). The target is the optional runtime variable `SOURCE_CODE_URL`, read by the root layout on each request (`resolveSourceCodeUrl` in `lib/openSource.ts`) and passed to the client through `SourceCodeUrlProvider`. Unset, it is the official repository. It is not a `NEXT_PUBLIC_` variable, so changing it needs a restart, not a rebuild. The value must be an absolute `https://` URL without credentials, whitespace or control characters, at most 2,048 characters; a production server refuses to start with any other value (`lib/env.ts`), so a typo can't silently fall back to the upstream link. The "Powered by Yuyu" credit and the landing and About links to the repository still point upstream.
+
+The built-in terms of use (`lib/termsOfUse.ts`) name the licence. Terms text saved under **Legal pages** is never changed by an upgrade, so an instance that saved its own copy of the older wording may want to name the AGPL-3.0 there too.
 
 Search for hard-coded strings with `grep -rn "Yuyu" app components lib content`, and expect some unit tests (for example email construction) to assert the current wording. Update those tests with the copy.
 

@@ -51,7 +51,7 @@ export const envSchema = z.object({
 
 ### 3. If production requires it, enforce it in two places
 
-1. `validateRuntimeEnvironment()` in `lib/env.ts` runs when a production server starts (it is called from `instrumentation.ts`). Add the name to its `missing` list, plus any cross-field rule:
+1. `runtimeEnvironmentProblems()` in `lib/env.ts` runs when a production server starts (through `enforceRuntimeEnvironment()`, called from `register()` in `instrumentation.ts`). It collects every problem rather than stopping at the first, and a refused configuration exits the process with status 1. Add the name to its `missing` list, and push any cross-field rule onto `problems` as one message that names the variable, never its value:
 
    ```ts
    const missing = ["AUTH_URL", "NEXT_PUBLIC_BASE_URL", "REDIS_URL", "CRON_SECRET", "HEALTHCHECK_SECRET", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY", "MFA_ENCRYPTION_KEY", "TRUSTED_PROXY_IP_HEADER", "S3_BUCKET", "S3_REGION"]
@@ -92,7 +92,7 @@ For a secret, never log it or put it in an error message, an audit row or a UI p
 ### 5. Document and test
 
 - Add a row to the right table in `docs/CONFIGURATION.md` (`| Variable | Production | Purpose |`). Production is `Required`, `Recommended`, `Optional`, `Optional fallback`, `Legacy fallback`, `Provider-dependent`, `Development only` or `Never`.
-- `tests/unit/env.test.ts` covers `validateRuntimeEnvironment`. Add a case for a missing or malformed value if production requires it.
+- `tests/unit/env.test.ts` covers `validateRuntimeEnvironment` and the exit path of `enforceRuntimeEnvironment`. Add a case for a missing or malformed value if production requires it.
 - `tests/unit/production-check-script.test.ts` covers `scripts/check-production-env.mjs`. Add the matching case there.
 
 ## Instance setting: steps
@@ -194,7 +194,7 @@ Put the client control in `components/super-admin/`, modelled on `AccountCreatio
 ## Checklist
 
 - [ ] Environment variable: in `.env.example` with a comment; format rule in `envSchema`; blank treated as unset
-- [ ] Production-required: added to `validateRuntimeEnvironment` **and** `scripts/check-production-env.mjs`; tests in `env.test.ts` and `production-check-script.test.ts`
+- [ ] Production-required: added to `runtimeEnvironmentProblems` in `lib/env.ts` **and** `scripts/check-production-env.mjs`; tests in `env.test.ts` and `production-check-script.test.ts`
 - [ ] No working secret in a shipped file; a new application secret added to `scripts/production-secret-rules.mjs`
 - [ ] Migration Job: chart changed if the migration step needs the new variable
 - [ ] Not build-visible unless it truly must be (`NEXT_PUBLIC_*` needs a rebuild)

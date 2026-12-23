@@ -38,7 +38,7 @@
 
 ## Contract versions
 
-`info.version` in `docs/mobile-api.openapi.yaml` is **1.5.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.5.0 server. The history is at the top of the OpenAPI file:
+`info.version` in `docs/mobile-api.openapi.yaml` is **1.6.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.6.0 server. The history is at the top of the OpenAPI file:
 
 | Version | Adds | What a client should do |
 | --- | --- | --- |
@@ -48,6 +48,7 @@
 | 1.3.0 | `event.eventGroup` (`EventGroupLink`: `title`, absolute `url`, `entry` of `registration`, `walk_in` or `both`) on the public event, for an event in a published event group | Link to the group page. `registrationOpen` stays `false` and `POST /rsvp` still answers `PASS_REQUIRED` |
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the raw value, lowercase hex) on offline roster rows. The raw `ticketToken` and `passScanCode` there are deprecated | Hash each parsed scan and match the hashes. Store only the hashes. The raw fields are removed after the Android release that matches hashes |
 | 1.5.0 | An optional `Idempotency-Key` request header on `POST …/broadcasts` | Send a new key per message, and the same key when retrying it |
+| 1.6.0 | An optional `deviceToken` (`ykd_…`) on every `Session`, and an optional `X-Yuyu-Device-Token` request header on `POST /auth/login` | Store the token per account and send it on password sign-in. See [Known-device token](#known-device-token-1-6-0) |
 
 Event groups also added, without a version entry of their own, the error codes `PASS_REQUIRED` and `NOT_REGISTERED`, an optional `passScanCode` on roster rows and an optional roster flag `isGrouped`. Clients must ignore fields they do not know and fall back to the HTTP status for unknown codes.
 
@@ -92,6 +93,16 @@ Sign-in sources:
 - `POST /auth/login` uses the same credential verifier as web sign-in (`verifyPasswordCredentials` in `lib/credentialsAuth.ts`). `totp` accepts an authenticator code or a recovery code. A bad credential or malformed body gets `INVALID_REQUEST` with "Email or password is incorrect.". `MFA_REQUIRED` is returned only after a correct password. Sign-in limits and second-factor lockouts both answer `RATE_LIMITED`: after 5 wrong codes in a row the account waits 1 minute, doubling up to 15 minutes, and the answer carries that wait in `Retry-After` with the message "Too many incorrect codes. Try again in N minutes." (`lib/mfaLockout.ts`).
 - `POST /auth/google` takes `{ idToken }`. The token's signature is checked against Google's JWKS, along with the issuer, expiry and `email_verified`. `aud` must be the web client id or one of `GOOGLE_MOBILE_CLIENT_IDS`, and when it is the web client id, `azp` must be one of those mobile ids. **`GOOGLE_MOBILE_CLIENT_IDS` is required:** while it is unset the endpoint answers `FORBIDDEN` and `GET /auth/config` reports Google sign-in as disabled. The linking policy is the web's (`lib/googleSignIn.ts`): a Google identity links only to the account whose email equals the token's verified email, never to an existing password account whose email is unverified, and a first link to an account that has a password, or that is linked to another Google identity, also needs an address Google is authoritative for (`@gmail.com`, `@googlemail.com`, or a Workspace `hd` equal to the email's domain). Otherwise the answer is `FORBIDDEN` and the person signs in with their password. New links are audited as `GOOGLE_ACCOUNT_LINKED`.
 
+### Known-device token (1.6.0)
+
+Password sign-in is limited per client address, per account and address, and per account across all addresses (see [Rate limits](#rate-limits-and-pagination)). Browsers that signed in before skip only the account-wide limit with a known-device cookie; the apps do the same with `deviceToken`:
+
+- Every `Session` (password sign-in, Google sign-in, refresh) carries a fresh `deviceToken` (`ykd_…`, opaque, 180 days). The server signs it with `AUTH_SECRET` in its own HMAC domain, and it names a fingerprint of the account's normalised email (never the email), the user id and the user's current `sessionVersion` (`mobileDeviceToken` in `lib/knownDevice.ts`). Without a usable signing secret the session is returned without it.
+- Store it in the app's encrypted storage, one per account. Replace it whenever a new one arrives, keep it across sign-out, and delete it when the account is removed from the app.
+- On `POST /auth/login`, send the stored token for the email being signed in as `X-Yuyu-Device-Token`. When it is genuine, unexpired, issued for that email, the user id still owns the email and the `sessionVersion` is current, the attempt skips only the account-wide key (`signInAccount`); the per-address keys and every credential, verification and MFA check still apply (`lib/credentialsAuth.ts`). Anything else is ignored, never an error.
+- A password change, password reset, turning MFA on or off, or "sign out everywhere" retires every earlier token. Signing out one device or revoking one session does not.
+- It grants no access on its own and is never logged. It is a header rather than a body field so that a server before 1.6.0 ignores it instead of refusing an unknown field in the strict login body.
+
 Only access-token and refresh-token failures share the generic `401`. The sign-in endpoints answer with their own codes, and an app should show their message rather than refresh or sign out.
 
 Session fixture (`docs/mobile-api-fixtures/session.json`):
@@ -111,7 +122,8 @@ Session fixture (`docs/mobile-api-fixtures/session.json`):
       "imageUrl": "https://yuyu.example/api/uploads/users/cluser0000000000000000001/profile-images/avatar.webp",
       "emailVerified": true,
       "mfaEnabled": false
-    }
+    },
+    "deviceToken": "ykd_EXAMPLEdeviceTokenPayloadEXAMPLE.EXAMPLEsignatureEXAMPLE"
   }
 }
 ```
@@ -134,7 +146,7 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `PATCH` | `/me` | Auth | Update the display name |
 | `GET` | `/me/registrations` | Auth | Upcoming, past and certificates (first 50 of each) |
 | `GET` | `/me/registrations/:rsvpId/team` | Auth | The caller's team for one of their own RSVPs |
-| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs |
+| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family |
 
 ### Public
 
@@ -142,7 +154,7 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | --- | --- | --- | --- |
 | `GET` | `/public/discover?cursor=&limit=` | none | Listed upcoming events, `limit` 1 to 50 (default 20). Also subject to the per-IP `search` bucket (60 per minute) |
 | `GET` | `/public/search?q=` | none | Same predicate and 48-result cap as `GET /api/search`. Also subject to the per-IP `search` bucket (60 per minute) |
-| `GET` | `/public/short/:code` | none | Resolve a short link to `{ orgSlug, eventSlug }` |
+| `GET` | `/public/short/:code` | none | Resolve an event short link to `{ orgSlug, eventSlug }`. An event group's code is `NOT_FOUND` |
 | `GET` | `/public/events/:orgSlug/:eventSlug` | Optional | Public event, registration form, programme, speakers |
 | `GET` | `/public/events/:orgSlug/:eventSlug/feedback` | Optional | Open feedback form definition. Follows the event page's audience rule, so an invite-only event needs the invited user's bearer, and anything the caller may not see is `NOT_FOUND` |
 | `POST` | `/rsvp` | Optional | Register (same service and limits as `POST /api/rsvp`). Always solo on team events. A guest (no bearer) always gets `rsvpId: ""` and `ticketToken: null`: see [Guest registrations](#guest-registrations) |
@@ -158,7 +170,7 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `…/guests/:rsvpId` | `manageRegistrations` or `checkIn` | Guest with answers |
 | `DELETE` | `…/guests/:rsvpId` | Registration managers (core) | Remove, returns `{ undoId }` (five-minute undo) |
 | `POST` | `…/guests/restore` | Registration managers (core) | Undo a removal |
-| `POST` | `…/guests/:rsvpId/approve`, `/reject`, `/promote`, `/reaccept` | Registration managers (core) | Status changes. A team member is refused with `TEAM_MEMBER` |
+| `POST` | `…/guests/:rsvpId/approve`, `/reject`, `/promote`, `/reaccept` | Registration managers (core) | Status changes. A team member is refused with `TEAM_MEMBER`. A guest in a family moves with the whole family, only when there are places for all of them (`CONFLICT` otherwise) |
 | `GET` | `…/teams` | `canManageRegistrationsFor` | Paged teams with counts |
 | `POST` | `…/teams/:teamId/approve`, `/reject`, `/promote` | `canManageRegistrationsFor` | Whole-team status change |
 | `POST` | `…/check-in/preview` | `CHECK_IN` (core) | Look up a ticket or RSVP without committing |
@@ -220,6 +232,8 @@ These answers are `{ "ok": false, "error": "<message>" }`. Other behaviour an ap
 A new address, an address already registered for the event (any letter case) and an address that belongs to an account all get the same answer, with the status a new registration would get. No second registration is made. A registered address is emailed its ticket again, and an account's address gets a "sign in to register" email, at most once per address and event every 15 minutes (`registrationNotice`). So a client must not read a guest's `CONFIRMED` as "you have a ticket": show a neutral "Check your email" message naming the address, and never store the empty `rsvpId`. Signed-in callers are unchanged: they get their own `rsvpId` and, when `CONFIRMED`, their ticket. One who is already registered, by account or by the account's email, gets `CONFLICT`.
 
 Every `POST /rsvp`, signed in or not, counts against `rsvpIp` (100 a minute per client address). A request with a guest email also counts against `rsvpEmail` (10 a minute per mailbox, ignoring `+tags` and Gmail dots) and `rsvpIpDaily` (1,000 a day per client address). `RATE_LIMITED` carries `Retry-After`: 60 for the minute limits, and the time left in the day for the daily one. An event in an event group answers `PASS_REQUIRED`, and a teams-only event `TEAM_REQUIRED`.
+
+Registering children is **web only**: the route takes no `children` option and ignores any `children` or `guardianConsent` field, so it always registers one person. Web-only refusals such as `HAS_CHILDREN` reach the app as `CONFLICT` with their message, so the error-code list does not grow.
 
 ### Example: guest list
 
@@ -312,7 +326,7 @@ From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:
 
 Core functions return UI-safe messages. `classifyActionError` maps them to codes, passing explicit codes (`TEAM_*`, `PASS_REQUIRED`, `NOT_REGISTERED`, `CAPACITY_FULL`, judging codes) through unchanged. Older apps see newer codes as unknown codes with the usual HTTP status.
 
-Validation refusals added in the December 2026 security release, all `INVALID_REQUEST`: an out-of-range list cursor (instead of a server error), and a profile name (`PATCH /me`) containing control characters or `<` and `>` ("Enter a valid name"). The guest-list search (`GET …/guests?q=`) treats `%`, `_` and `\` literally.
+Validation refusals added in the December 2026 security release, all `INVALID_REQUEST`: an out-of-range list cursor (instead of a server error), and a profile name (`PATCH /me`) containing control characters or `<` and `>` ("Enter a valid name"). The guest-list search (`GET …/guests?q=`) treats `%`, `_` and `\` literally. A NUL character anywhere in a request body is `INVALID_REQUEST` with a field error ("Contains a character that is not allowed. Remove it and try again."), never a server error.
 
 ## Rate limits and pagination
 
@@ -321,7 +335,7 @@ Validation refusals added in the December 2026 security release, all `INVALID_RE
 | Proxy, no well-formed access token | `global`: 300 per minute per client address, on every `/api/*` path except `/api/health`, returned in the mobile envelope |
 | Proxy, well-formed `yma_` access token | `globalVerified`: 600 per minute per token, keyed by the token's digest (`lib/rateLimitIdentity.ts`), under a `verifiedIp` ceiling of 3,000 per minute per client address. The token is not verified at this point, so a made-up one gains a bucket and nothing else. This keeps one venue network from throttling every door device |
 | Proxy `auth` (per address) | 10 per minute on `POST /auth/login` and `POST /auth/google` |
-| Password sign-in (`checkSignInRateLimit`) | Shared with the web: `signInAccountClient`, 10 per 10 minutes per account and client address (IPv6 per /48), then `signInAccount`, 600 per hour per account across all addresses. |
+| Password sign-in (`checkSignInRateLimit`) | Shared with the web: `signInAccountClient`, 10 per 10 minutes per account and client address (IPv6 per /48), then `signInAccount`, 600 per hour per account across all addresses. A valid `X-Yuyu-Device-Token` (1.6.0) skips only `signInAccount` |
 | `mobileAuth` (per address) | 30 per minute on `POST /auth/refresh` |
 | `mobileApi` (per user) | 300 authenticated requests per minute, keyed by a hash of the user id |
 | Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`…) |

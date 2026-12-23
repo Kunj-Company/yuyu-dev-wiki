@@ -19,7 +19,7 @@ Yuyu is one Next.js 16 App Router application (React 19, TypeScript) backed by P
 | `lib/rateLimitIdentity.ts` | Verified per-user, per-station or per-mobile-token identity for the proxy's buckets |
 | `lib/sameOriginGuard.ts`, `lib/boundedBody.ts` | Same-origin JSON check and bounded body reads for cookie-authenticated route handlers |
 | `lib/outbox.ts`, `lib/outboxWorker.ts` | Email queue and the one-minute workers |
-| `lib/env.ts` | `validateRuntimeEnvironment`, called at startup |
+| `lib/env.ts` | `runtimeEnvironmentProblems`, `validateRuntimeEnvironment` and `enforceRuntimeEnvironment` (called at startup) |
 | `lib/opsAlerts.ts` | Redacted operational alerts sent to the configured webhook |
 
 ## How it works
@@ -51,12 +51,12 @@ Every replica runs the same image and starts its own workers. Database row claim
 
 On the Node.js runtime, `register()` runs once per process:
 
-1. `validateRuntimeEnvironment()` from `lib/env.ts` checks configuration. In production that includes HTTPS `AUTH_URL`/`NEXT_PUBLIC_BASE_URL`, a verified TLS PostgreSQL URL (`sslmode=require&sslaccept=strict` for a remote database), `rediss://`, `TRUSTED_PROXY_IP_HEADER`, and secret strength through `scripts/production-secret-rules.mjs` (no published, placeholder, predictable or duplicate secrets).
+1. `enforceRuntimeEnvironment()` from `lib/env.ts` checks configuration and, in production, logs every problem in one message and exits with status 1 when any is found (Next.js would otherwise cache the failed `register()` and answer 500 on every route). In production that includes HTTPS `AUTH_URL`/`NEXT_PUBLIC_BASE_URL`, a verified TLS PostgreSQL URL (`sslmode=require&sslaccept=strict` for a remote database), `rediss://`, `TRUSTED_PROXY_IP_HEADER`, and secret strength through `scripts/production-secret-rules.mjs` (no published, placeholder, predictable or duplicate secrets).
 2. `installOpsAlertForwarding()`, then `announceRelaxedTransport()` (logs when production runs with transport checks relaxed) and an "Instance started" alert from `lib/opsAlerts.ts`.
 3. `startOutboxWorker()` from `lib/outboxWorker.ts`, which starts the email timer and a separate webhook timer.
 4. `warnIfSuperAdminHasNoAuthenticator()` from `lib/superAdminPosture.ts` (production only; never blocks start-up).
 
-`onRequestError` forwards render, route, action and proxy failures to the alert webhook. It reports the route pattern (`context.routePath`, for example `/ticket/[token]`), never the raw request path, because paths can carry bearer tokens. Client-disconnect noise is dropped.
+`onRequestError` forwards render, route, action and proxy failures to the alert webhook. It reports the route pattern (`context.routePath`, for example `/ticket/[token]`), never the raw request path, because paths can carry bearer tokens. Client-disconnect noise is dropped, and so is PostgreSQL's refusal of a NUL character (`isNulCharacterDatabaseError` in `lib/nulCharacterDatabase.ts`, matched on the error object, never on log text): inputs are validated with `@/lib/zod`, which refuses NUL, and a refusal that still escapes a route handler wrapped by `withApiMonitoring` or the mobile API answers 400 / `INVALID_REQUEST`.
 
 ### Request lifecycle
 
@@ -108,7 +108,7 @@ Every per-address limit reads the client address through `lib/clientIp.ts`. With
 
 Public JSON route handlers read their body through `lib/boundedBody.ts` and refuse a declared or streamed body over the route's limit with `413` before rate limiting and session work (`POST /api/rsvp` 256 KiB, `/api/check-in/station` 16 KiB, `/api/feedback` 128 KiB, and the mobile API's JSON reader). Route handlers that a browser cookie can authorise (`/api/rsvp`, `/api/check-in/station`, `/api/feedback`, `/api/feedback/certificate/claim`) also call `refuseCrossSiteJsonMutation` from `lib/sameOriginGuard.ts`: a present `Sec-Fetch-Site` other than `same-origin`, or an `Origin` other than the configured public origin, is refused, and the body must be `application/json` (`415`). Native clients that send no `Origin` are unaffected.
 
-`/api/client-errors` (browser crash reports) works differently: it answers every refusal with an empty `204`, so the endpoint never says why. It requires `isSameOriginMutation` plus its own same-page check, refuses a declared `Content-Length` over 4 KiB before its `clientError` rate limit, and reads the body with `readBoundedText` (stopping at 4 KiB) after it. An inventory test in `tests/unit/same-origin-guard.test.ts` fails when a new state-changing route handler has no recorded decision.
+`/api/client-errors` (browser crash reports) works differently: it answers every refusal with an empty `204`, so the endpoint never says why. It requires `isSameOriginMutation` plus its own same-page check, refuses a declared `Content-Length` over 4 KiB before its `clientError` rate limit, and reads the body with `readBoundedText` (stopping at 4 KiB) after it. `POST /api/visits` (the cookieless page visit beacon) follows the same pattern with a 2 KiB cap and its `pageView` rate limit (120 a minute per address), and also answers every request, counted or not, with the same empty `204` (see [Analytics](/features/analytics#receiving-a-view)). An inventory test in `tests/unit/same-origin-guard.test.ts` fails when a new state-changing route handler has no recorded decision.
 
 ### Layers
 

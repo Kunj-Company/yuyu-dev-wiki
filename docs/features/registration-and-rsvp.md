@@ -9,7 +9,9 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 | `lib/rsvpCore.ts` | `submitRsvpCore` (public and mobile), `submitManualGuestRsvpCore` (organiser add), `reserveRsvp` (the locked insert), `decideRsvpStatus`, `findPersonRegistrationTx`, `validateAndNormalizeAnswers` |
 | `lib/rsvpPublicResult.ts` | `publicRsvpResult`: the only fields a public registration answer may carry |
 | `lib/rsvpCapacity.ts` | `confirmRsvpWithinCapacity` (approve, promote, re-accept), `hasCapacityToRestoreConfirmedRsvp` (undo), display counts |
-| `lib/eventPlaces.ts` | `promoteOldestWaitlistedTx` (automatic promotion), the online share of "registration and walk-in" events |
+| `lib/eventPlaces.ts` | `promoteWaitlistedTx` (automatic promotion, one family at a time), `notifyFamilyStatusTx`, the online share of "registration and walk-in" events |
+| `lib/childRegistration.ts`, `lib/familyUnits.ts` | Registering children: child keys, name and place checks, the form's text; families as one unit (`familyMembersTx`, `dependentChildrenTx`, `waitingFamiliesTx`) |
+| `lib/phone.ts`, `lib/phoneCountries.ts`, `lib/phoneInput.ts` | Phone validation shared by the browser and every core, the country list and the input helpers |
 | `lib/teamUnits.ts` | `takesCapacity`, `countConfirmedForCapacity`, `countConfirmedUnits`, `promoteOldestWaitlistedUnit` |
 | `lib/transactionBusy.ts` | `CAPACITY_TRANSACTION_OPTIONS`, `REGISTRATION_BUSY_MESSAGE` |
 | `lib/core/rsvpLifecycle.ts` | `approveRsvpForUser`, `rejectRsvpForUser`, `promoteFromWaitlistForUser`, `reacceptRsvpForUser` |
@@ -23,7 +25,7 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 | `lib/recurrence.ts` | Series repeat rules: `isSupportedRecurrenceRule`, `materializeInstances` |
 | `app/api/rsvp/route.ts` | Public `POST /api/rsvp` (web form and embed) |
 | `app/actions/rsvp*.ts`, `registration-form.ts`, `attendance-check.ts`, `guest-list.ts`, `invites.ts` | Thin Server Action wrappers |
-| `components/rsvp/RsvpForm.tsx` | Registration form, including the guest's "Check your email." step |
+| `components/rsvp/RsvpForm.tsx`, `ChildrenFields.tsx`, `PhoneNumberInput.tsx` | Registration form, including the guest's "Check your email." step, the children fields and the country-code picker |
 | `lib/attendeeListQuery.ts` | Guests · People filters and keyset paging |
 | `app/attend/[token]/page.tsx` | Guest's attendance reply form |
 
@@ -45,14 +47,15 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 1. `refuseCrossSiteJsonMutation` (`lib/sameOriginGuard.ts`): the handler acts on the session cookie, so a request another site started is refused (403 when `Sec-Fetch-Site` is present and not `same-origin`, or `Origin` differs from the configured public origin), and the body must be declared `application/json` (415). Native clients send no `Origin` and pass.
 2. `readBoundedJson` reads at most 256 KiB (`MAX_RSVP_BODY_BYTES`), refusing a larger declared `Content-Length` or stopping a chunked body as soon as it passes the limit (413), before any rate-limit counter or session lookup.
 3. `registrationRateLimit`: `rsvpIp` (100 a minute per client address, generous because schools and venues share one IP), `rsvpEmail` (10 a minute per mailbox, with `+tags` and Gmail dots ignored by `mailboxKey`), and, for a typed guest email, `rsvpIpDaily` (1,000 a day per address). A 429 carries `Retry-After`. The same limits apply to the mobile RSVP route, the crew link and event-group bookings.
-4. It parses the optional `team` intent with `teamRegistrationIntentSchema` and calls the core. `PASS_REQUIRED` is a 409; other refusals are 400.
+4. It parses the optional `team` intent with `teamRegistrationIntentSchema` and the optional `children` with `childRegistrationSchema`, and calls the core. `PASS_REQUIRED` is a 409; other refusals are 400.
 5. A success is passed through `publicRsvpResult` and sent with `Cache-Control: no-store`.
+6. **Page visit credit.** The public form also sends `visit`, how the browser tab's visit to the event began (the referring host name and utm values the page beacon kept in `sessionStorage`). When it parses and the request created a new registration for a one-off event, the route calls `recordRegistrationSource` in `after()`, which normalises the source again and adds one registration to it in the page visit counters. It is best effort and never changes the answer; a series date, a malformed value or an already-registered address credits nothing. See [Analytics](/features/analytics#short-link-visits-and-registration-credit).
 
-A registration is either a signed-in user (`userId`) or a guest (`guestName`, `guestEmail`). `attendeeKey` is `user:<id>`, `guest:<normalised email>`, or `pass:<passId>` for event-group passes. Partial unique indexes on `(eventId, attendeeKey)` and `(eventInstanceId, attendeeKey)` are the final duplicate guard.
+A registration is either a signed-in user (`userId`) or a guest (`guestName`, `guestEmail`). `attendeeKey` is `user:<id>`, `guest:<normalised email>`, `pass:<passId>` for event-group passes, or `child:<parentRsvpId>:<n>` for a child registered by a parent. Partial unique indexes on `(eventId, attendeeKey)` and `(eventInstanceId, attendeeKey)` are the final duplicate guard.
 
 ### One person, one registration
 
-The account key and the guest key never meet in the unique index, so `reserveRsvp` also calls `findPersonRegistrationTx` **under the event (or series date) row lock**. It matches either key: an RSVP with `attendeeKey` `guest:<email>`, a guest email equal to it (any case), an account whose email matches, or the same `userId`. Pass registrations (`passId` set) are exempt, because one booking contact registers several people. What happens on a match depends on the caller (`onDuplicate`):
+The account key and the guest key never meet in the unique index, so `reserveRsvp` also calls `findPersonRegistrationTx` **under the event (or series date) row lock**. It matches either key: an RSVP with `attendeeKey` `guest:<email>`, a guest email equal to it (any case), an account whose email matches, or the same `userId`. Pass registrations (`passId` set) are exempt, because one booking contact registers several people, and so are `child:` registrations: a child shares the parent's email but is never the same person as the parent. What happens on a match depends on the caller (`onDuplicate`):
 
 - **Signed-in callers and organisers** (`"refuse"`): `DuplicateRegistrationError`, answered "You have already RSVP’d for this event." (signed in) or "This email is already registered for this event." (manual add).
 - **The signed-out guest form** (`"answer-as-new"`): see the next section.
@@ -126,6 +129,22 @@ The transaction uses `CAPACITY_TRANSACTION_OPTIONS` (`maxWait` 10 s, `timeout` 1
 
 `submitRsvpCore` performs the same open checks before the transaction for a fast refusal, plus the `INVITE_ONLY` allowlist check (an `EventInvite` row for the attendee's email) and answer validation, but the authoritative check is the one under the lock.
 
+### Registering children
+
+Everyone registers themselves, one person per form. The only way to register someone else is a parent registering their own children in the same form; [event groups](/features/event-groups#registering-children-and-printing) follow the same rule with passes. A parent and the children registered with them are a **family**, and a family moves as one unit (`lib/familyUnits.ts`).
+
+- **Setting.** **Allow registering children** (`Event.allowChildren`, off by default for every existing and new event) and **children per registration** (`maxChildrenPerRegistration`, 1–10, default 3, CHECK `Event_max_children_range`), under Details → Publishing → Sign-ups. One-off individual events only: team events and series dates refuse children, and a grouped event uses its group's setting.
+- **The form.** When children are allowed, a line at the top says "You can register your own children in this form (up to N)." After their own details and questions the parent ticks **I'm also registering my child(ren)**, adds a name per child, and agrees to the guardian consent once. The parent's name and email are recorded as the guardian and never asked again.
+- **Each child** gets their own `RSVP` and ticket in the same transaction: `attendeeKey` `child:<parentRsvpId>:<n>`, the parent's email as `guestEmail`, `guardianRsvpId` pointing at the parent's registration (`ON DELETE SET NULL`, CHECK `RSVP_guardian_child_key`), a snapshot of the parent's name and email plus the consent time and wording version (`guardianName`, `guardianEmail`, `guardianConsentAt`, `guardianConsentVersion`, CHECK `RSVP_child_guardian_recorded`), and the parent's status. Children answer no questions and never get copies of the parent's answers.
+- **Checks.** `childRegistrationSchema` (web route only; strict, at most 10 names, no links, NUL refused) parses `children`. `checkChildren` in `lib/rsvpCore.ts` refuses a child with the parent's name, two children with one name and a missing consent before any lock; `reserveRsvp` re-checks the setting and the limit under the `Event` row lock.
+- **Never split.** Under the lock, a confirmed registration that would need more places than are left is refused before anything is saved, naming the places left (`childrenShortOfPlaces`). A full event, or one with people already waiting, waitlists the family together; an approval event puts each person in **To approve**. The check runs before the duplicate answer, so it never reveals whether an address is registered.
+- **Same guest answer.** The guest form still shows only "Check your email." and never mentions children. For an address already registered nothing is created, and the email it gets says the children were not added (`childrenNotAdded` in the `rsvp-confirmation` payload). A signed-in parent who is already registered is told directly.
+- **Rate limits.** Each place counts against `rsvpIp` and `rsvpIpDaily` (a parent with 10 children is 11 hits); `rsvpEmail` counts the request once.
+- **One email per family.** The parent's confirmation lists every child's ticket (`children` in the `rsvp-confirmation` payload, re-read at send time), and status emails go once per family (`children` in `rsvp-status`). Children don't count as guest self sign-ups for mail spreading. Attendance confirmation asks the parent only; broadcasts and certificate lookups by email use the parent's own registration.
+- **Families move together.** Approve, decline, give a spot and re-accept act on every family member still in that status, only when all of them fit (`actingFamily` in `lib/core/rsvpLifecycle.ts`); **… only this child** actions pass `onlyThisPerson`. The waitlist promotes a family only when all of it fits and otherwise passes it over for the next unit that fits (`promoteWaitlistedTx`). Cancelling the parent's registration (ticket, account, attendance release) needs `withChildren` and otherwise answers `HAS_CHILDREN` with the children's names; a child's own ticket cancels only that child. An organiser's **Remove RSVP** on a parent removes the family and **Undo** restores it.
+- **Organisers** see **Family of N**, **Registered with** and **Child of …** in Guests · People. The attendee CSV adds **Child of**, **Parent email** and **Guardian consent** on events that allow children (or still hold child registrations).
+- **Other clients.** Webhooks and the machine API see children as ordinary registrations with the parent's email and no child marker. The mobile RSVP route ignores `children`; its approve, reject and promote endpoints act on the whole family.
+
 ### Series occurrences
 
 Occurrences are `EventInstance` rows created by `materializeInstances` (`lib/recurrence.ts`), and register through the same core with `eventInstanceId`. Repeat rules are limited before anything is expanded: `isSupportedRecurrenceRule` accepts only `FREQ=DAILY|WEEKLY|MONTHLY|YEARLY` with `INTERVAL`, `COUNT` (at most 500), `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`, each once and in range. Expansion stops after 50,000 periods or 250 ms, and occurrences are expanded in the series' wall-clock time, so they keep their local time across daylight-saving changes. A rule that produces no dates is refused with a field error.
@@ -151,6 +170,7 @@ All organiser actions resolve the caller with `canManageRegistrationsFor` (owner
 `cancelRsvpForUser` accepts the signed-in owner or the ticket token (by token, rate limited with the `rsvp` bucket). It refuses crew tickets, then locks the event (or instance) and, under the lock, refuses:
 
 - anyone already checked in;
+- a parent's registration with children, unless the caller confirmed `withChildren` (`HAS_CHILDREN` otherwise), and the whole family if a child has already checked in;
 - a **declined** (`REJECTED`) registration, for every caller (ticket page, mobile, team leave, group-pass manage link): "This registration was declined by the organiser, so it can't be cancelled here." Deleting it would erase the decision and free the person's key to register again; organisers remove it from Guests if they want;
 - a pass's main entry that an activity on the same date still needs (event groups);
 - once judging has started, removing an entry whose project is in the competition (`competitionRecordRemovalRefusalTx`, see [Hackathon judging](/features/hackathon-judging#submissions-lock-when-judging-opens)).
@@ -158,13 +178,15 @@ All organiser actions resolve the caller with `canManageRegistrationsFor` (owner
 It then deletes the RSVP and:
 
 - on a `TEAM` event, calls `settleTeamAfterMemberLeft` (leader handover or empty-team deletion) and, if a confirmed unit was freed, `promoteOldestWaitlistedUnit`;
-- otherwise, if the cancelled RSVP was `CONFIRMED`, calls `promoteOldestWaitlistedTx`, which promotes the oldest `WAITLISTED` RSVP with a conditional update and queues its status email, unless the event is `APPROVAL_REQUIRED`, the event is (after a door override) still at or over capacity, or the online share of a "registration and walk-in" event is used up.
+- otherwise, if confirmed places were freed, calls `promoteWaitlistedTx`, which promotes waiting registrations in waitlist order, one family at a time and only when the whole family fits, with conditional updates and one status email per family, unless the event is `APPROVAL_REQUIRED`, the event is (after a door override) still at or over capacity, or the online share of a "registration and walk-in" event is used up.
 
 Webhooks (`registration.status_changed` for the promoted RSVP, team webhooks) are emitted after commit.
 
 ### Custom registration forms
 
 `EventRegistrationForm` → `EventRegistrationField` → `RsvpAnswer`. Form edits require owner/admin (`requireOrgRole(organisationSlug, "ADMIN")` in `app/actions/registration-form.ts`), and a grouped event can't gain its own questions. Field types are the `RegistrationFieldType` enum: `TEXT`, `TEXTAREA`, `EMAIL`, `PHONE`, `SELECT`, `MULTI_SELECT`, `RADIO`, `CHECKBOX`, `NUMBER`, `DATE`. Per-field `settings` JSON is validated by `fieldSettingsSchema` (length, number and date limits, max selections, "Other", show-only-if logic). Keys come from `generateFieldKey(label, taken)` and are never shown.
+
+`PHONE` answers use one country-code picker everywhere (`PhoneNumberInput`: the registration form, event-group questions and the guardian phone, organiser guest edits and feedback forms). It starts from the visitor's time zone, or India, and a number typed or pasted with `+` or `00` picks its own country. Values are stored in E.164. `isValidInternationalPhone` in `lib/phone.ts` runs in the browser and in every core: only Indian (`+91`) numbers get a format rule (10 digits starting 6–9); every other number is checked for 4 to 15 digits with a number after the calling code.
 
 `validateAndNormalizeAnswers({ fields, answers })` runs on the server against the **current** field definitions. It computes `visibleFieldKeys` first and drops answers to questions hidden by logic, then enforces required fields, options and limits.
 
@@ -203,7 +225,8 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 ## Invariants
 
 - **Every capacity change takes the `Event` row lock first.** `reserveRsvp`, `confirmRsvpWithinCapacity`, `hasCapacityToRestoreConfirmedRsvp`, cancel, delete, restore, the capacity check in `updateEvent`, every team mutation, crew conversion and walk-in admission all `SELECT ... FOR UPDATE` the event (or series and instance); event-group bookings take `FOR NO KEY UPDATE`, which still excludes them. A new path that changes who holds a place must do the same, then re-read state under the lock. Covered by `tests/integration/rsvpCapacity.db.test.ts` and `rsvp-lifecycle.db.test.ts` (final-slot races).
-- **One person, one registration.** Check `findPersonRegistrationTx` under the lock in any new registration path (pass registrations excepted). The unique `attendeeKey` indexes only catch the same key.
+- **One person, one registration.** Check `findPersonRegistrationTx` under the lock in any new registration path (pass and child registrations excepted).
+- **Never split a family.** A parent and their children are registered, promoted, approved and cancelled together; keep the place check before the duplicate answer, and act on one child only when the caller says so. The unique `attendeeKey` indexes only catch the same key.
 - **Public answers are named fields only.** Return through `publicRsvpResult`: no totals, and no ticket or team id for a signed-out guest. A new, registered and account address must get the same answer.
 - **Newcomers never jump the waitlist.** Pass `waitlistWaiting` to `decideRsvpStatus` in every new sign-up path on a limited event.
 - **Declined stays declined.** Holders can't cancel a `REJECTED` registration; only organisers remove it.
@@ -244,7 +267,9 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 | `tests/integration/rsvpCapacity.db.test.ts`, `rsvp-lifecycle.db.test.ts`, `rsvp-reaccept.db.test.ts` | No overselling, races, per-occurrence capacity |
 | `tests/integration/rsvp-registration-integrity.db.test.ts`, `rsvp-hidden-event.db.test.ts` | One person one registration, identical guest answers, declined guests, waitlist order, manual add; hidden and invite-only events |
 | `tests/integration/attendance-check.db.test.ts`, `attendance-check-card.db.test.ts`, `guest-pagination.db.test.ts` | Attendance flow, paging |
-| `tests/e2e/guest-reaccept.spec.ts`, `attendance-confirmation.spec.ts`, `pagination.spec.ts` | Browser flows |
+| `tests/unit/child-registration.test.ts`, `family-text.test.ts`, `phone.test.ts` | Children rules and wording, phone numbers from several countries |
+| `tests/integration/parent-child-registration.db.test.ts`, `family-units.db.test.ts` | Registering children: identical guest answers, never split, races, limits and consent; families on the waitlist, in approvals, cancellation and Undo |
+| `tests/e2e/guest-reaccept.spec.ts`, `attendance-confirmation.spec.ts`, `pagination.spec.ts`, `parent-child-registration.spec.ts`, `phone-country-code.spec.ts` | Browser flows |
 
 ```bash
 npx vitest run tests/unit/rsvpCapacity.test.ts tests/unit/rsvp-route.test.ts tests/unit/registration-answers.test.ts

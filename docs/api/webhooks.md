@@ -41,8 +41,8 @@ Changes are audited as `WEBHOOK_ENDPOINT_CREATED`, `WEBHOOK_ENDPOINT_UPDATED`, `
 
 | Type | Sent when |
 | --- | --- |
-| `registration.created` | Someone registers (confirmed, waitlisted or pending approval), or an organiser adds a guest. An event-group booking sends one per event it registers a pass for, as does adding events from the booking's manage page. The payload never identifies the pass, the booking or its contact |
-| `registration.status_changed` | Approve, decline (`REJECTED`), re-accept, waitlist promotion (manual or automatic), attendee cancellation (`CANCELLED`), organiser removal (`REMOVED`), or **Undo**. Whole-team changes send one event per member |
+| `registration.created` | Someone registers (confirmed, waitlisted or pending approval), or an organiser adds a guest. An event-group booking sends one per event it registers a pass for, as does adding events from the booking's manage page. The payload never identifies the pass, the booking or its contact. A parent registering their children sends one per person; children appear as ordinary registrations with the parent's email and no child marker |
+| `registration.status_changed` | Approve, decline (`REJECTED`), re-accept, waitlist promotion (manual or automatic), attendee cancellation (`CANCELLED`), organiser removal (`REMOVED`), or **Undo**. Whole-team and whole-family changes send one event per member |
 | `checkin.created` | An entrance check-in (desk, scan, door station, offline sync or mobile app) |
 | `checkin.undone` | An entrance check-in is undone |
 | `event.published` | A standalone event goes live |

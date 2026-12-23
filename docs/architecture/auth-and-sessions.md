@@ -10,7 +10,7 @@ Yuyu authenticates people with Auth.js v5 (`next-auth`). It supports email and p
 | `app/api/auth/[...nextauth]/` | Auth.js route handlers |
 | `lib/webSession.ts` | Server-side web sessions: `startWebSession`, `isWebSessionLive`, `endWebSession`, cookie attributes, idle and absolute lifetimes |
 | `lib/sessionCookieName.ts` | The session cookie name (`__Host-` prefix on HTTPS); no server-only imports, so `proxy.ts` uses it too |
-| `lib/knownDevice.ts` | Signed known-device cookie that exempts a browser from the account-wide sign-in ceiling |
+| `lib/knownDevice.ts` | Signed known-device cookie (browsers) and `deviceToken` (mobile apps) that exempt a device from the account-wide sign-in ceiling |
 | `lib/authAdapter.ts` | Prisma adapter with a linking guard and token-free `linkAccount` |
 | `lib/credentialsAuth.ts` | `verifyPasswordCredentials`, shared by web and mobile sign-in |
 | `lib/actionRateLimit.ts` | `checkSignInRateLimit` (three sign-in keys), `isActionRateLimited` |
@@ -79,7 +79,7 @@ The Credentials provider's `authorize` calls `verifyPasswordCredentials(raw)`:
 
 New passwords use `newPasswordSchema`: at least 12 characters, at most 128, and at most 72 UTF-8 bytes (bcrypt's limit, never silently truncated). Older passwords that don't meet this still sign in.
 
-### Sign-in limits and the known-device cookie
+### Sign-in limits and known devices
 
 `checkSignInRateLimit` in `lib/actionRateLimit.ts` checks three keys in order. A request refused by one is not counted against the next, so one client address cannot fill the account-wide key.
 
@@ -91,7 +91,9 @@ New passwords use `newPasswordSchema`: at least 12 characters, at most 128, and 
 
 The account fingerprint is a truncated SHA-256 of the normalised email, so Redis never holds an email. When the account exists, the request that first takes the account key over its limit writes one `SIGN_IN_ACCOUNT_LIMIT_REACHED` audit event (no address, email or count), listed on the super-admin Security page. Without Redis in production the account key fails closed.
 
-Reaching the account-wide ceiling would also refuse the owner, so a browser that has completed a sign-in to the account skips **only that key**. After every successful web sign-in, `events.signIn` sets a signed, `HttpOnly` known-device cookie (`yuyu.known-device.v1`, `__Host-` prefixed on HTTPS, 180 days). It lists up to five accounts as pairs of account fingerprint and user id, signed with an HMAC keyed by `AUTH_SECRET`. `verifyPasswordCredentials` honours it only after looking up the account by email and checking that the listed user id still owns it. It grants nothing on its own: it only decides which rate-limit keys apply. Mobile password sign-in carries no cookie and counts against all three keys.
+Reaching the account-wide ceiling would also refuse the owner, so a browser that has completed a sign-in to the account skips **only that key**. After every successful web sign-in, `events.signIn` sets a signed, `HttpOnly` known-device cookie (`yuyu.known-device.v1`, `__Host-` prefixed on HTTPS, 180 days). It lists up to five accounts as pairs of account fingerprint and user id, signed with an HMAC keyed by `AUTH_SECRET`. `verifyPasswordCredentials` honours it only after looking up the account by email and checking that the listed user id still owns it. It grants nothing on its own: it only decides which rate-limit keys apply.
+
+The mobile apps get the same exemption with a token (mobile contract 1.6.0). Every mobile `Session` carries a `deviceToken` (`ykd_…`, `mobileDeviceToken`): HMAC-signed with `AUTH_SECRET` in its own domain, naming the account fingerprint, the user id and the user's current `sessionVersion`, valid 180 days. An app that sends it back in the `X-Yuyu-Device-Token` header on `POST /api/mobile/v1/auth/login` skips only the account-wide key, provided the token is genuine, unexpired, for the email being signed in to, the user id still owns that email and the `sessionVersion` is still current. Binding it to `sessionVersion` means a password change or reset, an MFA change or "sign out everywhere" retires every earlier token; the web cookie is checked against email ownership only. An invalid token is ignored, never an error, and app releases that don't send one count against all three keys. See [Mobile API](/api/mobile-api#known-device-token-1-6-0).
 
 Confirming a password reset is limited per link and client address (`auth` keyed by the token), separately from the per-email `passwordReset` request limit.
 
@@ -186,7 +188,7 @@ See [Mobile API](/api/mobile-api).
 - **Every second-factor check goes through `attemptSecondFactor`**, so all surfaces share one lockout count.
 - **Never store OAuth tokens, raw TOTP codes, seeds in plaintext, or raw bearer tokens.** Only hashes or ciphertext reach the database.
 - **Every `app/super-admin/**/page.tsx` calls `await requireSuperAdminMfa()` itself.** Layout checks do not re-run on client navigation. `tests/unit/super-admin-page-guards.test.ts` enforces this.
-- **Sign-in responses don't leak account existence.** Wrong email and wrong password both return `invalid`. Sign-up answers the same for new and existing identities. Sign-in limits are decided from the client address, the email and the browser's known-device proof, before the password is checked.
+- **Sign-in responses don't leak account existence.** Wrong email and wrong password both return `invalid`. Sign-up answers the same for new and existing identities. Sign-in limits are decided from the client address, the email and the device's known-device proof (cookie or mobile token), before the password is checked.
 - **Post-login redirects go through `safeAuthRedirect`**, which accepts only local paths without backslashes or control characters.
 - **Never rotate `MFA_ENCRYPTION_KEY` without a re-encryption plan.** Its HKDF subkeys protect seeds, replay claims and recovery codes, and it also derives the keys for instance SMTP and Google secrets and webhook signing secrets. `scripts/check-instance-secrets.mjs` verifies decryptability of `v1.` and `v2.` seeds.
 
@@ -203,7 +205,7 @@ See [Mobile API](/api/mobile-api).
 | Area | Files |
 | --- | --- |
 | JWT, web sessions and cookies | `tests/unit/auth-session.test.ts`, `tests/unit/web-session.test.ts`, `tests/unit/auth-adapter.test.ts`, `tests/unit/auth-inputs.test.ts`, `tests/integration/session-hygiene.db.test.ts` |
-| Sign-in limits and known devices | `tests/unit/sign-in-rate-limit.test.ts`, `tests/unit/known-device.test.ts`, `tests/integration/signin-limit-per-client.db.test.ts` |
+| Sign-in limits and known devices | `tests/unit/sign-in-rate-limit.test.ts`, `tests/unit/known-device.test.ts`, `tests/integration/signin-limit-per-client.db.test.ts`, `tests/integration/mobile-google-device-token.db.test.ts` |
 | Email verification and sign-up | `tests/unit/email-verification.test.ts`, `tests/integration/email-verification-password.db.test.ts`, `tests/integration/signup-enumeration.db.test.ts` |
 | Google | `tests/unit/google-auth.test.ts`, `tests/unit/google-signin.test.ts`, `tests/unit/auth-google-runtime.test.ts`, `tests/integration/google-authoritative-link.db.test.ts` |
 | MFA, lockout and reset | `tests/unit/mfa.test.ts`, `tests/unit/mfa-lockout.test.ts`, `tests/unit/password-reset.test.ts`, `tests/unit/security-actions.test.ts`, `tests/integration/mfa-attempt-lockout.db.test.ts`, `tests/integration/mfa-key-derivation.db.test.ts`, `tests/integration/recovery-code-audit.db.test.ts` |

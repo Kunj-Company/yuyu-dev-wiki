@@ -36,7 +36,7 @@ Every save, reset and remove action calls `requireSuperAdminMfa` and checks the 
 | Logo | `instanceLogoKey` | An upload, never a URL field. Up to 2 MB, then the usual image checks and re-encoding to a lossless WebP within 800 × 240, stored privately at `instance/instance-logos/<uuid>.webp` (see [Storage and media](/features/storage-and-media)) |
 | Home page path | `instanceHomePath` | A path on this site, up to 512 characters (`parseHomePath`) |
 
-The name is used in page titles, the site header (when there is no logo), email headers, footers and sign-offs, and share images. The logo appears in the site and app header, in emails as PNG (from `/api/instance-logo/<id>.png`, and only with an absolute `NEXT_PUBLIC_BASE_URL`) and in share images. With a custom name or logo, a small "Powered by Yuyu" credit stays.
+The name is used in page titles, the site header (when there is no logo), email headers, footers and sign-offs, and share images. The logo appears in the site and app header, in emails as PNG (from `/api/instance-logo/<id>.png`, and only with an absolute `NEXT_PUBLIC_BASE_URL`) and in share images. With a custom name or logo, a small "Powered by Yuyu" credit stays. The default email footer reads "This email was sent by Yuyu Events. Yuyu is free software under the GNU AGPL v3.0 only."; a branded instance keeps its own name with "Powered by Yuyu." (`lib/email/brand.ts`).
 
 With a home page path saved, `/` redirects (307) to it instead of showing the marketing page. `parseHomePath` accepts only a path that starts with a single `/` and has no scheme, host, backslash, whitespace, control character or dot segment, and still none after percent-decoding, so a value such as `/%2F/example.com` cannot become a protocol-relative URL in a browser. `/` itself (which would redirect to itself), `/api` and `/_next` are refused. The path is checked on save and again when read, and `getInstanceHomePath` reads it fresh rather than from the cache.
 
@@ -52,6 +52,8 @@ The "Hosted on" card on the About page and the credit in the site and event foot
 - Unsafe saved values (control characters, a bad link) are dropped rather than rendered.
 
 Audited as `HOSTING_CREDIT_UPDATED` and `HOSTING_CREDIT_RESET`.
+
+The footers carry two fixed items beside it. The site footer reads "Built by Abhiram" before the hosting credit, and the compact event footer's left side (`EventFooterBrand`) reads "Free event, powered by Yuyu · Built by Abhiram", with the author's name and link from `AUTHOR_NAME` and `AUTHOR_URL` in `lib/openSource.ts`; the embed credit still says only "powered by Yuyu". Both footers and the dashboard account menu also link **Source code** (the event footer as Privacy · Terms · Source code · Hosted on), whose target is the `SOURCE_CODE_URL` variable, not a setting (see [Configuration](/reference/configuration)).
 
 ### Privacy page settings
 
@@ -87,7 +89,7 @@ Raw HTML is never rendered. `checkLegalBody` refuses unsafe links such as `javas
 
 ## Making changes
 
-- **Change the built-in privacy policy or terms.** Edit `lib/privacyPolicy.ts` or `lib/termsOfUse.ts` and move the built-in date. Saved custom texts are unaffected.
+- **Change the built-in privacy policy or terms.** Edit `lib/privacyPolicy.ts` or `lib/termsOfUse.ts` and move the built-in date. Saved custom texts are unaffected. The built-in terms name the AGPL-3.0-only licence and the **Source code** link (dated 23 December 2026), and `tests/unit/legal-pages.test.ts` pins their hash, so a wording change updates the pin deliberately. The built-in privacy policy has a **Page visit counts** section and a note on the tab-only `sessionStorage` used to credit registrations to a visit's source (dated 24 December 2026, `BASE_PRIVACY_UPDATED`); `tests/unit/privacy-policy.test.ts` pins its wording the same way. See [Analytics](/features/analytics#page-visits).
 - **Allow a new Markdown construct in legal pages.** Extend the parser and `checkLegalBody` in `lib/legalMarkup.ts`, the public renderer, and `tests/unit/legal-markup.test.ts`. Keep raw HTML out.
 - **Use the instance name somewhere new.** Read it from `getInstanceBranding()` on the server (it never throws), or receive `InstanceBranding` as a prop in a client component.
 

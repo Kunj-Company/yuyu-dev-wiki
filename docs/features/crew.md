@@ -43,6 +43,7 @@ Inside one transaction:
 3. Look for an existing registration by `guest:<email>` or a user with that email (case-insensitive).
    - Link sign-ups never convert a registration: the core returns an internal "ignored" result and the caller answers exactly as for a new sign-up.
    - A team member is refused until they leave their team.
+   - A parent whose registration carries children they registered is refused: the children's registrations must be removed first, or the parent added to the crew with another email.
    - An organiser adding an existing solo registrant converts that RSVP: `isCrew: true`, `CONFIRMED`, same `checkInToken`. Their `TeamSeekerProfile` and any `AttendanceCheck` are deleted. The freed place is **not** auto-promoted; organisers promote the waitlist as usual.
    - Otherwise a new guest RSVP is created with `isCrew: true`.
 4. Create the `EventCrewMember` at the end of the sort order and queue `rsvp-confirmation`. The outbox worker reads the crew flag from the RSVP at delivery and words the email for crew.

@@ -16,7 +16,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Step-up** | The fresh TOTP verification required for the super-admin area. The proof lasts 10 minutes | `app/super-admin-mfa/` |
 | **sessionVersion** | Integer on `User`. Bumping it revokes every web and mobile session | `User.sessionVersion` |
 | **Web session** | A server-side row per browser sign-in (digest only). Signing out deletes it. Ends after 14 idle days or 30 days | `Session`, `lib/webSession.ts` |
-| **Known-device cookie** | A signed, HttpOnly cookie from a completed sign-in that lets that browser skip the account-wide sign-in limit | `lib/knownDevice.ts` |
+| **Known-device cookie** | A signed, HttpOnly cookie from a completed sign-in that lets that browser skip the account-wide sign-in limit. The mobile apps get the same as `deviceToken` (`X-Yuyu-Device-Token`, contract 1.6.0) | `lib/knownDevice.ts` |
 
 ## Events and websites
 
@@ -28,11 +28,13 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Listed publicly** | Lets an approval-required event appear in discovery | `Event.listedPublicly` |
 | **Series** | A recurring event defined by an RRULE (daily, weekly, monthly or yearly, with a bounded set of parts) | `EventSeries.recurrenceRule` |
 | **Event group** | One-off events grouped under shared settings and questions, such as the days and workshops of a conference. Each event is a main entry or an activity | `EventGroup`, `Event.groupRole`, `lib/core/eventGroups.ts` |
+| **Family** | A parent and the children they registered in the same form. A family is registered, promoted from the waitlist, approved and cancelled together, never split | `RSVP.guardianRsvpId`, `child:` attendee keys, `Pass.isChild`, `lib/familyUnits.ts` |
 | **Pass** | One person's place in an event-group booking, with its own scan code. Its registrations are ordinary `RSVP` rows with `passId` | `PassBooking`, `Pass`, `lib/core/groupPasses.ts` |
 | **Occurrence / instance** | One materialised date of a series | `EventInstance` |
+| **Page visits** | Cookieless daily totals of views, visitors, phone views, short-link visits and sources for a live event's public page and programme. Nothing about a visitor is stored | `EventPageDailyStat`, `EventTrafficSource`, `lib/pageAnalytics/*` |
 | **Page section** | A block of the event website: `HERO`, `ABOUT`, `HIGHLIGHTS`, `SCHEDULE`, `SPEAKERS`, `SPONSORS`, `VENUE`, `FAQ`, `RESOURCES`, `CREW` | `EventPageSectionType` |
 | **Programme** | Sessions, tracks, rooms and speakers on the event website | `EventSession`, `EventScheduleTrack`, `EventSpeaker` |
-| **Short link** | A seven-character code with at least one uppercase letter that redirects to a published, released event | `Event.shortCode`, `lib/shortLinkResolve.ts` |
+| **Short link** | A seven-character code with at least one uppercase letter that redirects to a published, released event or a published event group. Events and groups share one namespace | `Event.shortCode`, `EventGroup.shortCode`, `lib/shortLinkResolve.ts` |
 | **Embed** | The framable public event view at `/embed/...`, allowed only for `ALLOWED_EMBED_ORIGINS` | `app/embed/` |
 
 ## Registration

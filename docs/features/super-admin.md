@@ -1,6 +1,6 @@
 # Super admin
 
-The super-admin area (`/super-admin`) is the instance operator's console. It is separate from any organisation, has its own top bar instead of the dashboard sidebar, and is open to exactly one account: the user whose email matches `SUPER_ADMIN_EMAIL`, after a fresh TOTP step-up. It holds instance settings (account-creation switch, SMTP and the sending rate, Google SSO, backup posture, an alerts webhook, branding and the home page, the hosting credit, the privacy page and the legal pages), read-only insights across every organisation, operations controls for the outbox and retention, monitoring, and the audit log. This page also covers the operational alerts pipeline and the health endpoints that sit beside it. Branding, the hosting credit and the legal pages have their own page: [Branding and legal pages](/features/instance-branding-and-legal).
+The super-admin area (`/super-admin`) is the instance operator's console. It is separate from any organisation, has its own top bar instead of the dashboard sidebar, and is open to exactly one account: the user whose email matches `SUPER_ADMIN_EMAIL`, after a fresh TOTP step-up. It holds instance settings (account-creation switch, SMTP and the sending rate, Google SSO, backup posture, an alerts webhook, branding and the home page, the hosting credit, the privacy page, the legal pages and page visit counting), read-only insights across every organisation (including which features organisations use), operations controls for the outbox and retention, monitoring, and the audit log. This page also covers the operational alerts pipeline and the health endpoints that sit beside it. Branding, the hosting credit and the legal pages have their own page: [Branding and legal pages](/features/instance-branding-and-legal).
 
 ## Key files
 
@@ -15,10 +15,11 @@ The super-admin area (`/super-admin`) is the instance operator's console. It is 
 | `lib/buildInfo.ts` | `buildCommit`: the image's build commit from `YUYU_BUILD_SHA` |
 | `lib/instanceSettings.ts` | `InstanceSetting` readers: `getEmailSettings`, `getGoogleSsoSettings`, `isNewUserRegistrationEnabled`, `resolveBackupPosture` |
 | `lib/instanceConfigSecrets.ts` | AES-GCM encryption of instance secrets |
-| `app/actions/instance-settings.ts` | Save settings, account-creation switch, test email, alerts webhook and test, hosting credit, privacy page |
+| `app/actions/instance-settings.ts` | Save settings, account-creation switch, test email, alerts webhook and test, hosting credit, privacy page, page visit counting (`setPageAnalyticsEnabled`) |
 | `app/actions/instance-branding.ts`, `app/actions/legal-pages.ts` | Branding and instance logo; legal page texts |
 | `app/actions/instance.ts` | Maintenance: deliver outbox now, purge expired tokens, retry failed email, record restore verification |
 | `lib/superAdminData.ts`, `lib/superAdminInsights.ts` | Parameterised aggregate queries and pure formatting helpers |
+| `lib/featureAdoption.ts` | The Adoption page's counts (see [Analytics](/features/analytics#super-admin-adoption-page)) |
 | `lib/opsAlerts.ts` | Operational alerts: redaction, de-duplication, rate caps, delivery |
 | `instrumentation.ts` | Installs alert forwarding and `onRequestError`, logs the authenticator warning at start |
 | `app/api/client-errors/route.ts` | Browser crash reports into ops alerts |
@@ -53,14 +54,15 @@ flowchart TB
 | --- | --- |
 | `/super-admin` | Overview: 30-day activity sparklines, queue and API client summaries |
 | `/activity` | Daily signups, organisations, events, RSVPs, check-ins, feedback, broadcasts |
+| `/adoption` | Which features organisations use: organisations with events and active in the last 30 days, events in the last 90 days, active organisers over 7 and 28 days, app users, whether page visit counting is on (linking to Settings), and per feature (page visits included) the organisations that used it and use in the last 90 days. Counted from existing tables when the page opens; drafts and cancelled events left out (`lib/featureAdoption.ts`) |
 | `/audit` | Searchable audit log with sensitive values redacted |
 | `/auth` | Account-creation switch, sign-in accounts, sessions, verification tokens |
 | `/email` | Outbox volume by kind and status. Never recipients or contents |
 | `/events`, `/orgs`, `/orgs/[orgId]`, `/users`, `/users/[userId]`, `/invites` | Instance-wide directories |
 | `/monitoring` | Database health, configuration checks, the build commit, the authenticator warning, per-process API route stats (`withApiMonitoring`) |
 | `/operations` | Backup posture, queue health, retention, maintenance buttons |
-| `/security` | MFA adoption, admins without MFA, unverified accounts, sign-in methods, sensitive audits (`SECURITY_AUDIT_ACTIONS`, now including sign-in account limits, failed and locked second-factor challenges, recovery codes used or replaced, and event-group personal data removal), API client lifecycle |
-| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page |
+| `/security` | MFA adoption, admins without MFA, unverified accounts, sign-in methods, sensitive audits (`SECURITY_AUDIT_ACTIONS`, now including sign-in account limits, failed and locked second-factor challenges, recovery codes used or replaced, event-group personal data removal, the page visit switch (`PAGE_ANALYTICS_SETTING_UPDATED`) and organisation analytics downloads (`ORG_ANALYTICS_EXPORTED`)), API client lifecycle |
+| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page, page visits |
 | `/settings/legal` | Editable privacy policy and terms of use |
 | `/storage` | Database size, largest tables, per-organisation footprint |
 
@@ -84,12 +86,13 @@ The singleton `InstanceSetting` row (`id = "global"`, `INSTANCE_SETTINGS_ID`) ho
 | Hosting credit | `hostingCreditEnabled`, `hostingCreditName`, `hostingCreditUrl`, `hostingCreditDescription`, `hostingCreditShowLogo` | Same page |
 | Privacy page | `privacyOperatorName`, `privacyContactEmail`, `privacyChildrenEnabled`, `privacyChildrenText`, `privacyUpdatedAt` | Same page |
 | Legal pages | `privacyPolicyBody`, `privacyPolicyBodyUpdatedAt`, `termsBody`, `termsUpdatedAt` | Same page |
+| Page visits | `pageAnalyticsEnabled` | Default `true`. Cached for 30 seconds per process; the saving process stops or starts counting at once. See [Analytics](/features/analytics#turning-it-off) |
 
 Settings are read from PostgreSQL at send or sign-in time, so they apply on every replica without a restart (branding, the hosting credit and the legal pages are cached for at most a minute per process). Secrets are write-only in the UI and encrypted with AES-256-GCM under a key derived from `MFA_ENCRYPTION_KEY` by HKDF with the label `yuyu-instance-service-settings-v1`. A secret that cannot be decrypted raises `InstanceSecretUnreadableError`.
 
 **A saved secret stays bound to its destination.** A blank password field normally keeps the saved SMTP password, but only while the SMTP service, host, port, TLS setting and username stay the same. Changing any of them requires entering the password again, so a stored password can never be sent to a new server. Likewise, changing the Google client ID requires its secret. The audit event records `smtpServerChanged` and `googleClientIdChanged`.
 
-Every settings action calls `requireSuperAdminMfa` and the `action` rate-limit bucket. Changes are audited: `NEW_USER_REGISTRATION_SETTING_UPDATED`, `INSTANCE_SERVICE_SETTINGS_UPDATED`, `INSTANCE_TEST_EMAIL_SENT`, `OPS_WEBHOOK_SETTINGS_UPDATED`, `OPS_WEBHOOK_TEST_SENT`, and for the settings on the branding page `INSTANCE_BRANDING_UPDATED`, `INSTANCE_LOGO_UPLOADED`, `INSTANCE_LOGO_REMOVED`, `HOSTING_CREDIT_UPDATED`, `HOSTING_CREDIT_RESET`, `PRIVACY_SETTINGS_UPDATED`, `PRIVACY_SETTINGS_RESET`, `LEGAL_PAGE_UPDATED` and `LEGAL_PAGE_RESET`.
+Every settings action calls `requireSuperAdminMfa` and the `action` rate-limit bucket. Changes are audited: `NEW_USER_REGISTRATION_SETTING_UPDATED`, `INSTANCE_SERVICE_SETTINGS_UPDATED`, `INSTANCE_TEST_EMAIL_SENT`, `OPS_WEBHOOK_SETTINGS_UPDATED`, `OPS_WEBHOOK_TEST_SENT`, and for the settings on the branding page `INSTANCE_BRANDING_UPDATED`, `INSTANCE_LOGO_UPLOADED`, `INSTANCE_LOGO_REMOVED`, `HOSTING_CREDIT_UPDATED`, `HOSTING_CREDIT_RESET`, `PRIVACY_SETTINGS_UPDATED`, `PRIVACY_SETTINGS_RESET`, `LEGAL_PAGE_UPDATED` and `LEGAL_PAGE_RESET`. The page visit switch is audited as `PAGE_ANALYTICS_SETTING_UPDATED` with the new value.
 
 ### Maintenance actions (`app/actions/instance.ts`)
 
@@ -134,7 +137,7 @@ Alerting is best effort. It never throws into the request that raised it, and wo
 | --- | --- | --- |
 | `GET /api/health` | Public. Excluded from the proxy rate limit | Liveness with no database or Redis dependency. Returns only `{ ok, time }`: no uptime, version or dependency state |
 | `GET /api/health/db` | `Authorization: Bearer $HEALTHCHECK_SECRET` | Database readiness, plus the `X-Yuyu-Build` header when the build recorded a commit |
-| `POST /api/internal/outbox` | `Authorization: Bearer $CRON_SECRET` | Outbox, webhooks and retention pass |
+| `POST /api/internal/outbox` | `Authorization: Bearer $CRON_SECRET` | Outbox, webhooks, retention and page visit flush pass |
 
 Secrets are checked with `bearerSecretMatches`. A wrong or missing secret gets a plain `404`.
 
@@ -169,6 +172,7 @@ Secrets are checked with `bearerSecretMatches`. A wrong or missing secret gets a
 | `tests/unit/instance-settings.test.ts`, `instance-config-secrets.test.ts` | Settings resolution, encryption |
 | `tests/unit/ops-alerts.test.ts`, `tests/integration/ops-alerts.db.test.ts` | Redaction, budgets, de-duplication, delivery |
 | `tests/unit/operations-routes.test.ts`, `bearer-secret.test.ts` | Health and internal endpoints |
+| `tests/integration/feature-adoption.db.test.ts` | The Adoption page's counts |
 
 ```bash
 npx vitest run tests/unit/super-admin-page-guards.test.ts tests/unit/super-admin-mfa.test.ts tests/unit/ops-alerts.test.ts tests/unit/super-admin-posture.test.ts

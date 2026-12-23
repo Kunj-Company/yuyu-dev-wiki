@@ -19,6 +19,7 @@ Yuyu has no payments, ticket sales, refunds, advertising or third-party trackers
 | Event crew | Crew tickets that never take a guest's place | [Crew](/features/crew) |
 | Email | Transactional email and designed broadcasts, fair between organisations | [Email and broadcasts](/features/email-and-broadcasts) |
 | After the event | Feedback, certificates, reports and exports | [Feedback, certificates and reports](/features/feedback-certificates-reports) |
+| Analytics | Event and organisation numbers, and cookieless page visit counts | [Analytics](/features/analytics) |
 | Storage and media | Private object storage and safe image handling | [Storage and media](/features/storage-and-media) |
 | Organisations and permissions | Roles, collaborators and exact grants | [Permissions](/architecture/permissions) |
 | Accounts and security | Sign-in, two-step verification and audit trail | [Auth and sessions](/architecture/auth-and-sessions) |
@@ -36,7 +37,7 @@ Yuyu has no payments, ticket sales, refunds, advertising or third-party trackers
 - Event websites with programme tracks, speakers, venues, sponsors, FAQs and resources. Links are checked again when the page renders, and the venue map sends Google only the site's address.
 - Parallel programme tracks, with live schedule delays that cascade within the affected track and are absorbed by breaks.
 - Custom accent colours and a cover photo editor (crop, rotate, adjust, preview).
-- Short links (such as `/aB3x9Kq`) that follow slug changes and can be regenerated.
+- Short links (such as `/aB3x9Kq`) for events and event groups that follow slug changes and can be regenerated.
 - An embeddable event card with in-frame registration, limited to origins you allow.
 - Recurring event series, with a page and running order for each occurrence. Repeat rules are checked and bounded, occurrences keep their local time across daylight-saving changes, and a live delay applies only to the occurrence in progress.
 - Private event and series email allowlists.
@@ -48,8 +49,8 @@ Read more: [Events and websites](/features/events-and-websites).
 ## Event groups
 
 - Put several one-off events into a group, such as the days and workshops of a conference. Each event is a **Main entry** or an **Activity** and keeps its own places, waitlist, guest list and check-in.
-- A public group page where one booking registers for several events, with group questions asked of each person or once per booking, and guardian details and consent for minors when the group asks.
-- **Me and others**: register up to 20 people in one booking, each with their own pass. A booking is never split across a full event.
+- A form-first public group page where one registration covers several events, with group questions asked of each person or once per booking, and guardian details and consent for minors when the group asks.
+- Parents can register their own children in the same form (when the organiser allows it, up to 10), each with their own pass, events and age. A booking is never split across a full event. The older **Me and others** bookings keep working, but new ones are no longer offered.
 - One pass per person, with one QR code for every event in the group, a read-only pass page, a manage page to add or cancel events, a lost-pass form and **Print all passes**.
 - Optional rules: activities need a main entry on the same day, a "Not checked in at main entry today" note at activities, and warnings for overlapping activities.
 - Walk-in entry for grouped events: registration only, walk-in only, or both, with places held for walk-ins and an audited capacity override.
@@ -63,7 +64,8 @@ Read more: Yuyu's [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/
 
 - Guest registration by name and email, and registration for signed-in users.
 - One registration per person per event, even across an account and a guest email. A guest's ticket is sent only by email, and the form answers the same for every address.
-- Custom registration questions: text, long text, email, phone, select, multi-select, radio, checkbox, number and date, with "show only if" logic.
+- Custom registration questions: text, long text, email, phone, select, multi-select, radio, checkbox, number and date, with "show only if" logic. Phone questions have a searchable country-code picker and accept numbers from any country.
+- Parents can register their own children in the same form when the organiser allows it. Each child gets their own ticket, and a family is never split across the last places or on the waitlist.
 - Capacity limits with automatic waitlisting and waitlist promotion.
 - Approval-required sign-ups with approve, decline and re-accept.
 - Confirmation emails with an `.ics` calendar invitation.
@@ -104,6 +106,7 @@ Read more: [Teams](/features/teams).
 - Project submissions from teams and solo registrants. Entries lock when judging opens.
 - Rubric judging by invited judges, with a dedicated judge-only workspace and conflicts of interest that cover guest registrations.
 - Automatic judge assignment.
+- A cached ranking and progress view, so the Judging tab stays fast on large hackathons.
 - Awards, a public results page and a searchable project gallery.
 
 Read more: [Hackathon judging](/features/hackathon-judging).
@@ -138,11 +141,20 @@ Read more: [Email and broadcasts](/features/email-and-broadcasts).
 - An option to give certificates only to guests who checked in.
 - Certificates built from text and image layers on your own artwork, issued as downloadable images rendered at A4 print size.
 - Response reporting with CSV export. CSV cells are protected against spreadsheet formulas.
-- A registration funnel in event analytics.
 - A post-event PDF report, with per-day check-in counts for per-day events.
 - An attendee CSV for organisers with the right permission.
 
 Read more: [Feedback, certificates and reports](/features/feedback-certificates-reports).
+
+## Analytics
+
+- An event **Analytics** tab with key numbers, a registration funnel and the sign-up timeline, plus, when there is something to show: check-ins per time window and how people got in, each day's count on per-day events, check-in list progress, attendance confirmation replies against the door, team counts, and counts for the registration form's choice questions.
+- **How each date went** on a recurring series: going, waitlist, checked in and turnout for recent and upcoming dates.
+- Organisation **Analytics** for owners and admins: events, registrations, turnout, no-shows and feedback over a chosen period, guests over time, people who come back, every event in a sortable table, and an audited CSV download.
+- Page visit counts for live event pages and programmes, without cookies: views, daily visitors, phone share, short-link visits, where visits came from (referring site or utm values) and how many signed up during a visit. Do Not Track and Global Privacy Control are honoured, and the super-admin can turn counting off.
+- Counts only: no analytics view shows names, emails or typed answers.
+
+Read more: [Analytics](/features/analytics).
 
 ## Storage and media
 
@@ -172,6 +184,7 @@ Read more: [Permissions](/architecture/permissions).
 
 - Email and password sign-in with inbox verification (which asks for the account password), and optional Google sign-in that links only to the matching account.
 - Authenticator-app two-step verification with recovery codes that can be replaced, and a pause after repeated wrong codes.
+- Browsers and up-to-date mobile apps that signed in before keep signing in while an account is under a distributed guessing attempt (known-device cookie and device token).
 - Password reset, signing out that ends the session on the server, and "sign out everywhere".
 - An account area for your registrations, certificates, organisations, security activity and a personal data export.
 - Rate limiting per trusted client address (IPv6 per /64), origin checks on Server Actions, content security policy nonces, audit events and private object storage.
@@ -191,7 +204,7 @@ Read more: [Machine API](/api/machine-api) and [Webhooks](/api/webhooks).
 
 ## Mobile API and apps
 
-- A mobile API under `/api/mobile/v1` for the Yuyu Android and iOS apps (contract 1.5.0).
+- A mobile API under `/api/mobile/v1` for the Yuyu Android and iOS apps (contract 1.6.0).
 - Attendee features: sign-in, your tickets and team, discovery and registration, with a link to the group page for grouped events.
 - Organiser day-of work: check-in (per day, with pass scanning and the main-entry note), guest and team approval, broadcasts and the live programme.
 - A judge's scoring workspace.
@@ -204,7 +217,7 @@ Read more: [Mobile API](/api/mobile-api) and [Mobile apps](/build/mobile-apps).
 - Database backup and restore scripts, with optional age encryption and copy to a private backup bucket.
 - Separate migration step before rolling out a new image.
 - Readiness and health endpoints. The build commit is shown only to operators.
-- Production checks that refuse weak secrets and unverified database TLS.
+- Production checks that refuse weak secrets and unverified database TLS. A refused configuration lists every problem and stops the server instead of leaving it answering errors.
 - Redis-backed live check-in updates and a shared email sending budget across more than one replica.
 - An optional operational alerts webhook (Mattermost or Slack compatible) for server errors, sign-in and email failures, locked door stations and restarts.
 - An in-app help centre at `/help` with search and screenshots.
@@ -218,6 +231,8 @@ Read more: [Deploy overview](/deploy/overview), [Docker](/deploy/docker), [Kuber
 - A control to disable new account creation while keeping existing sign-ins.
 - Retry for recently failed email.
 - Read-only insights on activity, email and security, and the running build commit on the Monitoring page.
+- An **Adoption** page showing how many organisations use each feature, active organisers and app users, counted from existing data.
+- A switch to turn page visit counting off.
 
 Read more: [Super admin](/features/super-admin).
 
@@ -225,6 +240,7 @@ Read more: [Super admin](/features/super-admin).
 
 - An instance name, uploaded logo and home page path, with a small "Powered by Yuyu" credit.
 - A hosting credit that can be hidden or name another provider.
+- A **Source code** link on every public page and the dashboard, pointing at `SOURCE_CODE_URL` or the official repository. Yuyu is licensed under AGPL-3.0-only.
 - Privacy page settings: operator name, privacy contact and a children's section for event groups.
 - Editable privacy policy and terms of use in a small, safe Markdown subset, with preview and reset.
 

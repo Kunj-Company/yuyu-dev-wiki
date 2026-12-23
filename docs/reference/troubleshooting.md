@@ -102,11 +102,11 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 
 ### The production server refuses to start
 
-`lib/env.ts` (`validateRuntimeEnvironment`, called from `instrumentation.ts`) throws on startup when `NODE_ENV=production`. `npm run production:check` prints the same messages, so run it first. Messages name the variable and never print a value or the URL.
+`lib/env.ts` (`enforceRuntimeEnvironment`, called from `register()` in `instrumentation.ts`) checks the configuration when a production server starts. It collects every problem, logs them in one `Invalid production environment configuration (N problems):` message, one `  - ` line per problem, and exits with status 1, so the container restarts or stops and `/api/health` does not answer (before December 2026 the process stayed up and answered 500 on every route). `npm run production:check` prints the same checks, all in one run, so run it first. Messages name the variable and never print a value or the URL.
 
 | Message (start) | Fix |
 | --- | --- |
-| `Invalid production environment configuration: ...` | Supply every variable it names, in the right format. See [Configuration](/reference/configuration) |
+| `Invalid production environment configuration (N problems):` | The header of the list. Fix every line below it; the lines are the messages in this table, or `X: required in production` and format errors. See [Configuration](/reference/configuration) |
 | `... is a placeholder published in the Yuyu repository ...` | That value is public (a template or CI value). Generate a new one with `openssl rand -base64 32` |
 | `... looks like a template placeholder, not a generated secret ...` | Replace the placeholder with a generated value |
 | `... is predictable (too few different characters, a repeated block, or a run of consecutive characters) ...` | Generate a new value. Hand-typed secrets fail this |
@@ -120,10 +120,11 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 | `REDIS_URL must use TLS (rediss://) in production.` | Use a `rediss://` URL |
 | `S3_ENDPOINT must use HTTPS in production.` | Use an HTTPS endpoint |
 | `ALLOWED_EMBED_ORIGINS must contain exact HTTPS origins without paths.` | List bare origins such as `https://example.org` |
+| `SOURCE_CODE_URL: must be an absolute https:// URL without credentials` | Use an absolute `https://` URL without credentials, or leave it unset for the official repository |
 
 With `sslcert`, also check the file is mounted at the path in the URL (with Helm, `database.caSecret` mounts it at `/etc/yuyu/db-ca/ca.pem`).
 
-A `TRUSTED_PROXY_HOPS` value outside 1 to 10 is refused by both: at startup as `Invalid production environment configuration: TRUSTED_PROXY_HOPS: must be a whole number from 1 to 10`, and by `production:check` as `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`. `production:check` also has checks of its own: `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
+A `TRUSTED_PROXY_HOPS` value outside 1 to 10 is refused by both: at startup as the line `TRUSTED_PROXY_HOPS: must be a whole number from 1 to 10`, and by `production:check` as `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`. `production:check` also has checks of its own: `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
 
 The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for the automated tests only. A server started with it logs an error at every start and shows "Insecure test mode ON" under Super admin → Monitoring. Single-host staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` instead ([Staging](/deploy/staging)).
 

@@ -178,7 +178,7 @@ export const POST = withApiMonitoring("POST /api/rsvp", async (request: Request)
   // ...
 ```
 
-Current caps: `POST /api/rsvp` 256 KiB, `/api/check-in/station` 16 KiB, `/api/feedback` 128 KiB, `/api/client-errors` 4 KiB, and the mobile API's `readJsonBody` (256 KiB by default). `/api/client-errors` uses only `isSameOriginMutation`, because it always answers an empty `204`.
+Current caps: `POST /api/rsvp` 256 KiB, `/api/check-in/station` 16 KiB, `/api/feedback` 128 KiB, `/api/client-errors` 4 KiB, `/api/visits` 2 KiB, and the mobile API's `readJsonBody` (256 KiB by default). `/api/client-errors` and `/api/visits` use only `isSameOriginMutation`, because they always answer an empty `204`.
 
 **Record a decision for every state-changing handler.** The "inventory of state-changing route handlers" in `tests/unit/same-origin-guard.test.ts` finds every `route.ts` that exports `POST`, `PUT`, `PATCH` or `DELETE` and fails until the file is in its `DECISIONS` map: `"guarded"` (must call `refuseCrossSiteJsonMutation(request)`), `"same-origin"` (`isSameOriginMutation(request)`), `"authjs"` (the Auth.js handlers) or `"bearer-secret"` (`bearerSecretMatches(...)`, no session or `next/headers`). Handlers under `app/api/mobile/v1/` are exempt, but the same test fails if any of them imports `@/lib/auth` or `next/headers`.
 

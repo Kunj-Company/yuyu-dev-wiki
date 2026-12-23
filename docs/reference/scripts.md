@@ -47,7 +47,7 @@ Playwright specs seed their own fixtures through Prisma, so `DATABASE_URL` must 
 
 | Script | Runs | Use it when |
 | --- | --- | --- |
-| `production:check` | `node scripts/check-production-env.mjs` | Before deploying, with the production environment exported. Doesn't load `.env`. Applies the same refusals as the server's startup check |
+| `production:check` | `node scripts/check-production-env.mjs` | Before deploying, with the production environment exported. Doesn't load `.env`. Applies the same refusals as the server's startup check and lists every problem in one run |
 | `storage:migrate` | `node scripts/migrate-assets-to-s3.mjs` | Moving legacy database-blob assets into S3 during a release |
 
 ## Files in `scripts/`

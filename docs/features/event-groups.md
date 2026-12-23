@@ -17,12 +17,14 @@ Under the hood every event a pass is registered for is an ordinary `RSVP` with `
 | `lib/core/groupPersonalData.ts` | `removeGroupPersonalData` after a group ends |
 | `lib/passTokens.ts`, `lib/passPaths.ts` | Scan code, view token and manage token generation, shape checks and paths |
 | `lib/eventGroupRules.ts`, `lib/groupBookingPlaces.ts`, `lib/activityOverlap.ts`, `lib/offlineBookingKey.ts` | Join eligibility and limits, the never-split rule, overlap warnings, the offline booking key |
+| `lib/childRegistration.ts`, `lib/familyUnits.ts` | Registering children: `questionsForChildren`, `parentPhoneQuestion`, name checks; families as one unit on the waitlist and when cancelling |
+| `app/actions/shortLink.ts`, `lib/shortLinkResolve.ts` | Group short links (`createEventGroupShortLink`, `regenerateEventGroupShortLink`) and their resolution |
 | `lib/transactionBusy.ts` | `CAPACITY_TRANSACTION_OPTIONS` (`maxWait` 10 s, `timeout` 15 s) and the "Registration is busy" answer |
 | `app/actions/event-groups.ts`, `app/actions/group-passes.ts` | Organiser and public Server Actions (auth, role, rate limits) |
 | `app/[orgSlug]/g/[groupSlug]/page.tsx` | Public group page and registration form |
 | `app/pass/[viewToken]`, `app/pass/manage/[token]`, `app/pass/print/[tokens]` | Pass page, booking manage page, print-all page |
 | `app/dashboard/[orgSlug]/groups` | Organiser screens |
-| `components/group-passes/*` | Registration form, overlap warning, pass and manage UI |
+| `components/group-passes/*` | Registration form (`GroupRegistrationForm`), folded description (`GroupDescription`), overlap warning, pass and manage UI |
 
 ## How it works
 
@@ -32,18 +34,20 @@ Every event in a group has a role (`Event.groupRole`): **Main entry** (`MAIN_ENT
 
 | Setting | Default | Limits | Meaning |
 | --- | --- | --- | --- |
-| `maxPeoplePerBooking` | 1 | 1–20 | People one contact may register in one booking; 1 turns off registering others |
+| `allowChildren` | off | | A parent may also register their own children in the same booking |
+| `maxChildrenPerRegistration` | 3 | 1–10 | The most children one parent may add |
+| `maxPeoplePerBooking` | 1 | 1–20 | **Legacy** ("Me and others"). No longer shown or accepted for new bookings; saving the group form leaves it unchanged |
 | `collectMinorDetails` | off | | Ask whether each person is a minor, then require guardian details and consent |
 | `minorAgeLimit` | 18 | 1–25 | Age under which someone counts as a minor |
 | `activitiesNeedMainEntry` | off | | An activity also needs a main-entry event on the same date (in the group's time zone) |
 
-The limits are enforced by `eventGroupInputSchema` and by CHECK constraints (`EventGroup_max_people_range`, `EventGroup_minor_age_range`, `EventGroup_valid_time_range`). A group also has a title, description, cover (an `event-covers` upload), dates and time zone, location, map link and an optional `#rrggbb` accent colour. Its slug is generated from the title, unique per organisation and fixed after creation. At most 200 events (`MAX_EVENTS_PER_GROUP`) and 100 questions (`MAX_GROUP_QUESTIONS`).
+The limits are enforced by `eventGroupInputSchema` and by CHECK constraints (`EventGroup_max_children_range`, `EventGroup_max_people_range`, `EventGroup_minor_age_range`, `EventGroup_valid_time_range`). A group also has a title, description, cover (an `event-covers` upload), dates and time zone, location, map link and an optional `#rrggbb` accent colour. Its slug is generated from the title, unique per organisation and fixed after creation. At most 200 events (`MAX_EVENTS_PER_GROUP`) and 100 questions (`MAX_GROUP_QUESTIONS`).
 
-**Group questions** (`EventGroupField`) replace each event's own form when people register through the group. They reuse the question types, limits, templates and "show only if" rules of event forms (`lib/registrationFields.ts`), and each says who answers it (`askPer`): **each person** (`PERSON`, the default) or **once per booking** (`BOOKING`, asked of the contact). A "show only if" rule may only depend on a question asked of the same people.
+**Group questions** (`EventGroupField`) replace each event's own form when people register through the group. They reuse the question types, limits, templates and "show only if" rules of event forms (`lib/registrationFields.ts`), and each says who answers it (`askPer`): **each person** (`PERSON`, the default) or **once per booking** (`BOOKING`, asked of the contact). A "show only if" rule may only depend on a question asked of the same people. An "each person" question also has **Also ask children** (`settings.askChildren`, off by default, dropped for "once per booking" questions); only those questions are asked of children. `settingsForType` drops the flag, so event forms and the mobile API never carry it.
 
 ### Bookings, passes and three secrets
 
-Registering creates a **booking** (`PassBooking`: the contact's name and lower-cased email, unique per group, and the "once per booking" answers) and one **pass** per person (`Pass`: name, "each person" answers, guardian details when collected). A pass registration's `attendeeKey` is `pass:<passId>` (CHECK `RSVP_pass_attendee_key`), not `guest:<email>`, so people in one booking can share the contact's email; a pass holds at most one registration per event (unique `(eventId, passId)`). Crew tickets never belong to a pass (CHECK `RSVP_crew_without_pass`).
+Registering creates a **booking** (`PassBooking`: the contact's name and lower-cased email, unique per group, and the "once per booking" answers) and one **pass** per person (`Pass`: name, "each person" answers, guardian details when collected, and for a child `isChild` and an optional `age`, CHECK `Pass_age_range` 0–24). A pass registration's `attendeeKey` is `pass:<passId>` (CHECK `RSVP_pass_attendee_key`), not `guest:<email>`, so people in one booking can share the contact's email; a pass holds at most one registration per event (unique `(eventId, passId)`). Crew tickets never belong to a pass (CHECK `RSVP_crew_without_pass`).
 
 A QR code gets photographed and shown to strangers, so it must not open or change anything. Each pass has three independent random secrets (`lib/passTokens.ts`):
 
@@ -79,8 +83,9 @@ sequenceDiagram
   end
 ```
 
-- **Open events.** `loadPublicGroup` lists events that are published with a released page, not ended, sign-ups not closed and not walk-in only, with places left or **Full**. An unpublished group is "not found" to everyone except the organisation's owners and admins, who see a preview and may register on it to try the flow.
-- **Answers** are checked by `validateAndNormalizeAnswers`, "once per booking" against the booking and "each person" against each person. A minor needs a guardian name, a phone number with country code, and the contact's consent; the consent time and wording version (`GUARDIAN_CONSENT_VERSION`) are kept on the booking.
+- **Form first.** The group page is a compact header in the group's accent colour (title, dates and place, a cover thumbnail on wider screens, the description folded behind **More**), then the registration form across the main width. The open events are the form's choices, each with its type, day and time, place and places left or **Full**; walk-in-only events appear as **No registration needed** and can't be chosen.
+- **Open events.** `loadPublicGroup` lists events that are published with a released page, not ended and sign-ups not closed, with places left or **Full**. An unpublished group is "not found" to everyone except the organisation's owners and admins, who see a preview and may register on it to try the flow.
+- **Answers** are checked by `validateAndNormalizeAnswers`, "once per booking" against the booking and "each person" against each person. A minor needs a guardian name, a phone number with country code (the shared picker; only `+91` numbers are format-checked, `lib/phone.ts`), and the contact's consent; the consent time and wording version (`GUARDIAN_CONSENT_VERSION`) are kept on the booking.
 - **One transaction.** The chosen `Event` rows are locked in id order (`FOR NO KEY UPDATE`: exclusive against registrations, walk-ins and settings changes, but not against a check-in's `FOR KEY SHARE`, so the door never waits for a booking). Places are counted with three grouped reads (confirmed, confirmed walk-ins, and waitlisted on limited events) and every registration is created in one statement. If an event closed or left the group meanwhile, nothing is saved and the person is told which event.
 - **Places and waitlist.** Each person takes one place at each event they chose. A booking is **never split**: an event with some places left but fewer than the people who chose it refuses the whole booking (`lib/groupBookingPlaces.ts`). An event that is full, or that already has people on its waitlist, waitlists everyone in the booking who chose it; their other events are unaffected, so newcomers never take a place ahead of people already waiting. Events in a group are never approval-required, so a pass registration is confirmed or waitlisted.
 - **Size caps.** One booking creates at most 40 registrations (people × events, `MAX_REGISTRATIONS_PER_BOOKING`) and one person chooses at most 20 events (`MAX_EVENTS_PER_PERSON`, also the most the manage page adds at once). Both are refused before any lock with a message to book the rest separately, so a public booking can't hold its events' locks for long.
@@ -90,9 +95,17 @@ sequenceDiagram
 - **Same email twice.** If the email already has a booking in this group, nothing is created and nothing about the booking is shown: the form says the email is already registered, and whether a fresh manage link was emailed to it this time. A racing second request is caught by the unique constraint and handled the same way.
 - **Overlaps.** When two chosen activities overlap in time, the form warns (`findOverlappingActivities`) but still allows it; the server never checks overlaps.
 
-### Registering others and printing
+### Registering children and printing
 
-With **People per booking** above 1, the form asks **Just me** or **Me and others**. Only the contact gives an email; each other person has a name, "each person" answers, guardian details when asked, and their own events (**Same events as me** by default). The same name twice in one booking (ignoring case and spaces) is refused, as is a booking over the limit.
+Everyone registers themselves. On a group with **Allow registering children** on, the form opens with "You can register your own children in this form (up to N)." and offers **I'm also registering my child(ren)** below the parent's own events. The same rule applies to single events (see [Registration and RSVP](/features/registration-and-rsvp#registering-children)).
+
+- **People.** `people[0]` is the parent and every later entry a child; one booking holds at most 11 people. More than one person on a group with children off is refused ("Register one person at a time."), whatever the legacy `maxPeoplePerBooking` says, and so is more than `maxChildrenPerRegistration` children. A child with the parent's name, or two children with one name (ignoring case and spaces), is refused.
+- **Each child** gets their own pass (`Pass.isChild`), with a name, the "each person" questions marked **Also ask children** (`questionsForChildren`), their own events (**Same events as me** by default) and, when the group collects minor details, an **Age** under the minor age limit. A required question not asked of children is not required of them, and an answer sent for a child to such a question is ignored.
+- **Guardian.** The parent is never asked for their details again: each child's pass is a minor with the parent as guardian, and the form says "You're recorded as their parent or guardian." When the group collects minor details, the guardian phone is the parent's answer to the group's first always-shown phone question (`parentPhoneQuestion`), which becomes required while children are added; only a group with no such question asks **Your phone number** once. The consent is given once per booking.
+- **Places and limits.** Every person counts against `rsvpIp` and `rsvpIpDaily`, and the registrations against `groupBookingPlacesIp`. The never-split rule and the 40/20 caps apply as above. At each event a family is one unit (`lib/familyUnits.ts`): the waitlist moves it up only when all its waiting members fit.
+- **Cancelling.** On the manage page, cancelling the contact's place at an event also cancels the children's places there, after a confirmation naming them (`withChildren` on `cancelEventWithManageToken`, `HAS_CHILDREN` without it). A child's place can be cancelled on its own, and **Cancel the whole family** cancels everyone's events, children first; checked-in places stay and are listed.
+
+**Legacy "Me and others".** Bookings made while **People per booking** was above 1 keep working unchanged: their passes, manage page (cancel one person or all), **Print all passes**, check-in and **Check in all**. New bookings with other adults are refused, and the dashboard notes on such groups that earlier bookings keep working.
 
 `/pass/print/:viewToken.:viewToken…` (`getPrintPasses`) prints every pass of one booking, one per page. It is built from the passes' read-only view tokens, never the manage token, so a URL printed in the page margin reveals only what the printed passes show. Tokens from more than one booking, more than 20 tokens, or any unknown token give "not found".
 
@@ -113,6 +126,14 @@ With **People per booking** above 1, the form asks **Just me** or **Me and other
 ### Publishing
 
 `setEventGroupPublished` (owners and admins) needs at least one **open** event in the group, the same rule as the public page; with **Activities need main entry** on, at least one open main-entry event too. Unpublishing closes the group page, new bookings and lost-pass requests; existing passes keep scanning and manage links keep working.
+
+### Short links
+
+A group can have a short link, `/{shortCode}`, with the same 7-character code shape as an event's ([Events and websites](/features/events-and-websites#short-links)). Owners and admins create, copy and regenerate it on the group's dashboard page (`ShortLinkControl` takes an `eventId` or a `groupId`; `createEventGroupShortLink` and `regenerateEventGroupShortLink` check `canManageEvents`, use the `action` rate limit, and are audited as `EVENT_GROUP_SHORT_LINK_CREATED` and `EVENT_GROUP_SHORT_LINK_REGENERATED`). The code is stored in `EventGroup.shortCode` (unique).
+
+- It redirects to `/:orgSlug/g/:groupSlug` **only while the group is published**. For an unpublished group it gives the same not-found as an unknown code, so a group's address is never revealed. It follows slug changes, regenerating stops the old code at once, and deleting the group frees it.
+- Events and groups share one namespace: the actions never give a group a code an event uses, or the reverse, and `lib/shortLinkResolve.ts` checks events first.
+- The mobile API's `GET /api/mobile/v1/public/short/:code` resolves event codes only; a group's code is `NOT_FOUND` there.
 
 ### Scanning
 
@@ -156,12 +177,12 @@ An event outside a group is always registration only (`effectiveEntryMode`). Cha
 ### Organiser side of bookings
 
 - **Check in all.** At the desk, the confirm window for a pass registration lists **Also in this booking** (RSVP ids, names, statuses, check-in state; the mobile DTO does not include it). `checkInBookingForUser` needs `CHECK_IN`, is rate limited once, and checks in each person through `commitCheckInProjection` (one row, history entry, live update and webhook each, per day on per-day events), never overriding: anyone not confirmed is skipped and listed. The loop (`checkInBookingInContext`) is shared with the PIN station, whose `checkInBooking` action takes only the scanned code (never an RSVP id, so it can't walk bookings), uses today's day, and returns masked names. Offline, since roster version 4, each pass row carries a `bookingKey`, a truncated SHA-256 of the booking id with the event id, so the offline desk can queue the companions as ordinary check-ins.
-- **Guests · People and CSV.** Registration managers see **Booked by**, **Minor**, **Walk-in**, the contact and guardian, and the group's answers in question order. The **Any answer** filter (`answer=<fieldId>|<option>`) works on the group's choice questions and is carried to exports (the export audit records only that a filter was used). The attendee CSV of a grouped event appends **Pass holder**, **Booking contact**, **Booking contact email**, **Minor**, **Parent or guardian**, **Guardian phone**, one column per group question, then **Walk-in**.
-- **Personal data export.** A signed-in user's export includes event-group bookings whose contact email is their verified email; a booking they made for someone else's address omits later statuses and check-ins.
+- **Guests · People and CSV.** Registration managers see **Booked by**, **Minor**, **Walk-in**, the contact and guardian, and the group's answers in question order. The **Any answer** filter (`answer=<fieldId>|<option>`) works on the group's choice questions and is carried to exports (the export audit records only that a filter was used). The attendee CSV of a grouped event appends **Pass holder**, **Booking contact**, **Booking contact email**, **Minor**, **Parent or guardian**, **Guardian phone**, one column per group question, then **Walk-in**, then **Age** (a child's age; `Removed` after personal details were removed). Guests · People shows a child's **Age** under **Answers**.
+- **Personal data export.** A signed-in user's export includes event-group bookings whose contact email is their verified email, with each pass's age where one was given; a booking they made for someone else's address omits later statuses and check-ins.
 
 ### Removing personal details
 
-After the group and every one of its events have ended, owners and admins can run **Remove personal details** (`removeGroupPersonalData`). In one transaction under the group row lock (and the member events `FOR SHARE`, so an end-date change can't slip past) it clears each pass's minor flag and guardian details, each booking's consent record, and every `PassAnswer`, keeping bookings, passes, registrations and every check-in record. It is idempotent, sets `EventGroup.personalDataRemovedAt` and `PassBooking.dataRemovedAt` so exports and Guests · People say "Removed" instead of blanks, and is audited as `EVENT_GROUP_PERSONAL_DATA_REMOVED` with counts only. It is never automatic.
+After the group and every one of its events have ended, owners and admins can run **Remove personal details** (`removeGroupPersonalData`). In one transaction under the group row lock (and the member events `FOR SHARE`, so an end-date change can't slip past) it clears each pass's minor flag, age and guardian details, each booking's consent record, and every `PassAnswer`, keeping bookings, passes, registrations and every check-in record. It is idempotent, sets `EventGroup.personalDataRemovedAt` and `PassBooking.dataRemovedAt` so exports and Guests · People say "Removed" instead of blanks, and is audited as `EVENT_GROUP_PERSONAL_DATA_REMOVED` with counts only. It is never automatic.
 
 ### Who can manage groups
 
@@ -201,11 +222,12 @@ All paths that could race lock the same rows, always group first, then events in
 | --- | --- |
 | `tests/unit/event-group-rules.test.ts`, `pass-tokens.test.ts`, `group-pass-guards.test.ts`, `group-pass-pages.test.ts`, `grouped-event-registration.test.ts` | Eligibility and limits, secret formats, `PASS_REQUIRED`, reserved slugs, private pass pages |
 | `tests/unit/group-booking-places.test.ts`, `group-pass-action-limits.test.ts`, `pass-manage-link-rate-limit.test.ts`, `activity-overlap.test.ts` | Never-split rule, print links, booking and manage-link limits, overlaps |
-| `tests/integration/event-groups.db.test.ts`, `group-passes.db.test.ts`, `group-booking-others.db.test.ts`, `group-pass-guards.db.test.ts` | Tenant isolation, eligibility under the lock, bookings and waitlists under concurrency, several people per booking, repeat emails, lost passes |
+| `tests/integration/event-groups.db.test.ts`, `group-passes.db.test.ts`, `group-booking-children.db.test.ts`, `family-units.db.test.ts`, `group-pass-guards.db.test.ts` | Tenant isolation, eligibility under the lock, bookings and waitlists under concurrency, registering children (ages, the parent's phone, consent once, legacy bookings), families as one unit, repeat emails, lost passes |
+| `tests/integration/group-short-links.db.test.ts`, `tests/unit/short-link-actions.test.ts`, `short-link-resolve.test.ts` | Group short links: roles and other organisations, unpublished to published, slug change, regeneration, event and group code clashes, deletion |
 | `tests/integration/group-booking-door-locks.db.test.ts`, `group-booking-concurrency.db.test.ts`, `group-pass-main-entry-race.db.test.ts`, `group-pass-waitlist-order.db.test.ts` | Caps before any lock, check-in never waiting for a booking, bursts on a small pool, the main-entry race, waitlist order |
 | `tests/integration/pass-scan.db.test.ts`, `main-entry-note.db.test.ts`, `walk-in-entry.db.test.ts`, `booking-checkin.db.test.ts`, `booking-checkin-anywhere.db.test.ts` | Scanning everywhere, the note, walk-ins (10 scans for 5 places admit 5), Check in all at the desk and station |
 | `tests/integration/group-personal-data.db.test.ts`, `account-export-bookings.db.test.ts` | Removing personal details, the personal data export |
-| `tests/e2e/event-groups.spec.ts`, `group-passes.spec.ts`, `group-booking-others.spec.ts`, `walk-in-entry.spec.ts`, `station-check-in-all.spec.ts` | Organiser screens, registering, the pass and manage page, walk-ins, Check in all |
+| `tests/e2e/event-groups.spec.ts`, `group-passes.spec.ts`, `group-booking-children.spec.ts`, `phone-country-code.spec.ts`, `walk-in-entry.spec.ts`, `station-check-in-all.spec.ts` | Organiser screens, the form-first group page, registering with children, phone country codes, the pass and manage page, walk-ins, Check in all |
 
 ```bash
 npx vitest run tests/unit/event-group-rules.test.ts tests/unit/pass-tokens.test.ts tests/unit/group-booking-places.test.ts
