@@ -53,7 +53,7 @@ The "Hosted on" card on the About page and the credit in the site and event foot
 
 Audited as `HOSTING_CREDIT_UPDATED` and `HOSTING_CREDIT_RESET`.
 
-The footers carry two fixed items beside it. The site footer reads "Built by Abhiram" before the hosting credit, and the compact event footer's left side (`EventFooterBrand`) reads "Free event, powered by Yuyu · Built by Abhiram", with the author's name and link from `AUTHOR_NAME` and `AUTHOR_URL` in `lib/openSource.ts`; the embed credit still says only "powered by Yuyu". Both footers and the dashboard account menu also link **Source code** (the event footer as Privacy · Terms · Source code · Hosted on), whose target is the `SOURCE_CODE_URL` variable, not a setting (see [Configuration](/reference/configuration)).
+The footers carry two fixed items beside it. The site footer reads "Built by Abhiram" before the hosting credit, and the compact event footer's left side (`EventFooterBrand`) reads "Free event, powered by Yuyu · Built by Abhiram", with the author's name and link from `AUTHOR_NAME` and `AUTHOR_URL` in `lib/openSource.ts`; the embed credit still says only "powered by Yuyu". Both footers and the dashboard account menu also link **Source code** (the event footer as Privacy · Terms · Source code · Hosted on), whose target is the `SOURCE_CODE_URL` variable, not a setting (see [Configuration](/reference/configuration)). The site footer and the account menu then link **Developer docs** to this wiki (https://yuyu-wiki.hi-480.workers.dev/, `DEVELOPER_DOCS_URL`). That address is fixed and the same on every instance, so it has neither a variable nor a setting.
 
 ### Privacy page settings
 
