@@ -304,7 +304,8 @@ Notable changes to this wiki itself, newest first. `git log` in the wiki reposit
 
 | Date | Commit | Change |
 | --- | --- | --- |
-| 2026-12-24 | (this update) | Re-verified the wiki against Yuyu `0906edfe`: the analytics release (status history, door operations and Live now, registration form funnel, email reach, group page visits and group analytics, the organisation analytics workspace), the #158 and #161 fixes, six migrations, new Redis keys and the trigger grant |
+| 2026-12-25 | (this update) | Added an agent guide (`AGENTS.md`, `CLAUDE.md`); Yuyu changes now update the wiki in the same piece of work |
+| 2026-12-24 | `e265ca1` | Re-verified the wiki against Yuyu `0906edfe`: the analytics release (status history, door operations and Live now, registration form funnel, email reach, group page visits and group analytics, the organisation analytics workspace), the #158 and #161 fixes, six migrations, new Redis keys and the trigger grant |
 | 2026-12-24 | `6899f56` | Re-verified the wiki against Yuyu `21952ef7`: a new [Analytics](/features/analytics) page (event, organisation, page visits, Adoption), registering children, event-group short links, the licence, mobile contract 1.6.0 and the other changes merged on 23 and 24 December |
 | 2026-12-23 | `69eebc1` | Re-verified the get-started pages, guides, changelog and roadmap against Yuyu `b770fe66`: event groups, per-day check-in and the December 2026 security release |
 | 2026-11-17 | `184be2e`, `ab1dc7a`, `82c216e`, `2f45f4b` | Deployed on Cloudflare as static assets and removed the GitHub Pages workflow |

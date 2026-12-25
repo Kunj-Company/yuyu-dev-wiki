@@ -38,6 +38,7 @@ docs/
 
 ## Writing and updating pages
 
+- Agents: read `AGENTS.md` first. Every Yuyu change updates the wiki in the same piece of work (Yuyu's `AGENTS.md`, "Developer wiki").
 - To add a page, create `docs/<section>/<slug>.md`. Then add it to the matching list at the top of `docs/.vitepress/config.mts`.
 - Link between pages with absolute paths and no extension, for example `[Mutation cores](/architecture/mutation-cores)`. `npm run build` fails on a dead link (except `/library`, which `ignoreDeadLinks` excludes).
 - Every claim must match the Yuyu source. The wiki was verified against commit `0906edfe` (24 December 2026; earlier against `21952ef7` and `b770fe66`, and first against `b223291`). When you re-verify against a newer commit, update `SOURCE_COMMIT` in `docs/.vitepress/config.mts` (it feeds the home page version card), update the commit in the "About these docs" note in `docs/start/codebase-tour.md`, and re-run `npm run library:sync`.
