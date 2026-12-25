@@ -2,6 +2,14 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-25
+
+### Every Yuyu change updates the wiki in the same piece of work
+
+- **Decision:** Yuyu's `AGENTS.md` and `CLAUDE.md` now ask every agent that changes Yuyu to update this wiki too: the affected pages on a `docs/<short-name>` branch, a passing `npm run build`, and a wiki pull request linked from the Yuyu pull request, merged only after the Yuyu change is merged. A Yuyu change that affects no page says so in its pull request. This repository gained its own `AGENTS.md` and `CLAUDE.md` with the rules agents need here.
+- **Why:** the wiki was brought up to date in large re-verification passes, so it fell behind between them. Updating it with each change keeps it current, and merging the wiki pull request after the Yuyu one keeps the rule that the public wiki describes only merged behaviour.
+- **`SOURCE_COMMIT` keeps its meaning:** a single change does not move it. It still records the last full re-verification of the whole wiki; the row in "Changes to this wiki" names the Yuyu pull request each smaller update covers.
+
 ## 2026-12-24
 
 ### Re-verify the wiki against Yuyu `0906edfe` after the analytics release
