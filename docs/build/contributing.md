@@ -10,11 +10,16 @@ How to take work back to the Yuyu repository. The rules come from `CONTRIBUTING.
 
 | You want to | Route |
 | --- | --- |
-| Report a bug | [Open an issue](https://github.com/twilighty-abhi/yuyu/issues/new). Say what you expected, what happened and the steps to repeat it. Include your browser or device and, for a self-hosted install, the Yuyu version |
+| Report a bug | [Open an issue](https://github.com/twilighty-abhi/yuyu/issues/new/choose) and pick **Bug report**. The form asks what you expected, what happened, the steps to repeat it, the area, your browser or device and, for a self-hosted install, the Yuyu version (a release tag such as `v0.5.0`, or the commit). Blank issues are turned off |
+| Report a documentation problem | Pick **Documentation problem** in the same [issue chooser](https://github.com/twilighty-abhi/yuyu/issues/new/choose), for the docs, the help centre or the README |
 | Suggest a feature or ask a question | Start a thread in [GitHub Discussions](https://github.com/twilighty-abhi/yuyu/discussions). Describe your community's problem before the solution |
 | Report a security vulnerability | **Not** in a public issue, discussion or pull request. `CONTRIBUTING.md` says to report it privately to the maintainers, with the affected page or component, steps to reproduce and the impact (never real secrets, tokens or personal data), and to allow time for a fix before disclosing. See [Security checklist](/reference/security-checklist) and `docs/SECURITY.md` |
 | Change something Yuyu will not take | [Fork and customise](/build/fork-and-customise) |
 | Fix the mobile apps | Their own repositories and rules. See [Android and iOS apps](/build/mobile-apps) |
+
+## Code of Conduct
+
+`CODE_OF_CONDUCT.md` is the Contributor Covenant 2.1. It applies to Yuyu's issues, discussions, pull requests and this wiki. Report unacceptable behaviour privately to the maintainers, never in public, or use GitHub's **Report content**. Both issue forms ask you to agree to it. The issue forms and the chooser's links live in `.github/ISSUE_TEMPLATE/`: `config.yml` sends security reports to the private route in `CONTRIBUTING.md`, ideas and questions to Discussions, and usage questions to the help centre.
 
 ## Product boundaries
 
