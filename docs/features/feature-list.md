@@ -255,6 +255,7 @@ Read more: [Super admin](/features/super-admin).
 - An instance name, uploaded logo and home page path, with a small "Powered by Yuyu" credit.
 - A hosting credit that can be hidden or name another provider.
 - A **Source code** link on every public page and the dashboard, pointing at `SOURCE_CODE_URL` or the official repository. Yuyu is licensed under AGPL-3.0-only.
+- A **Developer docs** link in the site footer and the dashboard account menu, and on About and the help centre's developer articles, to this wiki at https://yuyu-wiki.hi-480.workers.dev/, the same on every instance.
 - Privacy page settings: operator name, privacy contact and a children's section for event groups.
 - Editable privacy policy and terms of use in a small, safe Markdown subset, with preview and reset.
 
