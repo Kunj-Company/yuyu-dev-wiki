@@ -17,7 +17,7 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
-| `lib/formAnalytics/flush.ts` | `flushFormAnalytics`: registration form counters from Redis into `EventFormDailyStat` and `EventFormFieldDailyStat` |
+| `lib/formAnalytics/flush.ts` | `flushFormAnalytics`: registration form counters from Redis into `EventFormDailyStat` and `EventFormFieldDailyStat`; `flushGroupFormAnalytics`: event group form counters into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` |
 | `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
 
@@ -43,6 +43,8 @@ sequenceDiagram
   S->>DB: add page visit counts (never fails the pass)
   S->>R: flushFormAnalytics takes each pending event-day once
   S->>DB: add registration form counts (never fails the pass)
+  S->>R: flushGroupFormAnalytics takes each pending group-day once
+  S->>DB: add event group form counts (never fails the pass)
   S->>DB: recordOutboxSchedulerSuccess or Failure
   WT->>W: runWebhookPass, up to 25, 5 at a time (never fails the email pass)
 ```
@@ -130,13 +132,15 @@ Event group pages share the pass: their counters live under `yuyu:pa:g:` with th
 
 Right after the page visit flush, every pass calls `flushFormAnalytics()` (`lib/formAnalytics/flush.ts`). `POST /api/form-events` and tracked `POST /api/rsvp` requests only add signed counters under `yuyu:fa:` (per event-day, and per question key; an in-process map without Redis; no salt or hash). The flush takes up to 200 event-days at a time, up to 2,000 per pass, and upserts each into `EventFormDailyStat` and `EventFormFieldDailyStat` in one transaction while the event exists, never letting a stored count go below zero (a withdrawn "left without registering" can arrive on a day with nothing to take from). Past 250 question keys for one event and day, the rest go to `@other`. Taking an event-day removes it from the store, so each count is added exactly once; a failed write puts it back. It never throws, and its counters also expire after 3 days.
 
+Event group forms come next (`flushGroupFormAnalytics()`, the same code with the group scope). `POST /api/form-events` with a group id and tracked group bookings add to their own counters under `yuyu:fga:` (queue `yuyu:fga:dirty`), and the flush writes each group-day into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` only while the group exists, with the same floor at zero, 250-key cap and limits per pass. The table names in its SQL come from a fixed map, never from input. Event form keys are unchanged, so an older release that only knows events never takes a group-day. See [Analytics](/features/analytics#event-group-forms).
+
 ### Database-side writer: registration status history
 
 One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_history` trigger on `RSVP` (migration `20270113000000_rsvp_status_changes`) records every creation, status change and deletion of a registration in `RsvpStatusChange`, in the same transaction as the write, with the reason the mutation core set through `setRsvpChangeReason` (`lib/rsvpStatusHistory.ts`). It never fails or blocks a registration write, and two cleanup triggers delete an event's or occurrence's history with it. See [Data model](/architecture/data-model) and [Analytics](/features/analytics).
 
 ### External trigger
 
-`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged, pageVisits, formFunnel }` with `private, no-store` (`pageVisits` is `{ eventDays, views, failed }`, counting group-days with event-days; `formFunnel` is `{ eventDays, failed }`). A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
+`POST /api/internal/outbox` with `Authorization: Bearer $CRON_SECRET` runs `runOutboxScheduler()` and returns `{ ok, sent, failed, webhooks, purged, pageVisits, formFunnel, groupFormFunnel }` with `private, no-store` (`pageVisits` is `{ eventDays, views, failed }`, counting group-days with event-days; `formFunnel` is `{ eventDays, failed }`, and `groupFormFunnel` has the same shape, its `eventDays` counting group-days). A wrong or missing bearer gets a plain 404. `docs/production-operations.md` recommends calling it every minute as a recovery path, with an HTTP timeout of at least 60 seconds. The super-admin Operations page reads the heartbeat.
 
 ## Invariants
 

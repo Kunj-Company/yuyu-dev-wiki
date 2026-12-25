@@ -4,7 +4,7 @@ Yuyu's analytics are all first-party: everything is counted in Yuyu's own Postgr
 
 - the event dashboard's **Analytics** tab, and the **Responses** summary on its Feedback tab
 - **How each date went** on a recurring series
-- **How the group is going** and **Page visits** on an event group's dashboard page
+- **How the group is going**, **Page visits**, **Registration form** and **Where people stop** on an event group's dashboard page
 - the organisation **Analytics** workspace for owners and admins, with custom periods, filters, comparisons, tabs and a CSV
 - the super-admin **Adoption** page
 
@@ -13,7 +13,7 @@ Most numbers are read models over data Yuyu already stores: registrations, check
 | Recorded | Where | Written by |
 | --- | --- | --- |
 | Page visits to live event pages and event group pages | `EventPageDailyStat`, `EventTrafficSource`, `EventGroupPageDailyStat`, `EventGroupTrafficSource` | `POST /api/visits` and short-link redirects to Redis, then the scheduler flush |
-| How the registration form is used | `EventFormDailyStat`, `EventFormFieldDailyStat` | `POST /api/form-events` and tracked `POST /api/rsvp` requests to Redis, then the scheduler flush |
+| How the registration form is used, on live event pages and event group pages | `EventFormDailyStat`, `EventFormFieldDailyStat`, `EventGroupFormDailyStat`, `EventGroupFormFieldDailyStat` | `POST /api/form-events`, tracked `POST /api/rsvp` requests and tracked group bookings to Redis, then the scheduler flush |
 | Registration status history | `RsvpStatusChange` | A PostgreSQL trigger on `RSVP` |
 | Broadcast delivery counts | `EventBroadcast.deliveredCount`, `failedCount`, `skippedCount` | The outbox worker, in the transaction that finishes each message |
 
@@ -46,9 +46,9 @@ Every number leaves the server as a count, a time or a duration. No analytics su
 | `lib/groupPageViewer.ts` | `loadGroupPageForViewer`: decides whether the group page renders the beacon |
 | `components/analytics/PageVisitsCard.tsx` | The **Page visits** card on the event tab (`scope="event"`) and the group page (`scope="group"`). It still accepts an `organisation` scope, but the organisation workspace now uses `TrafficCards` |
 | `components/analytics/useFormFunnel.ts`, `formFunnel.ts` | The registration form tracker and its state machine |
-| `app/api/form-events/route.ts` | `POST /api/form-events`: one form step |
-| `lib/formAnalytics/{normalize,record,store,flush,read}.ts` | Form counting rules, request side, Redis counters (`yuyu:fa:*`), the flush and the read models |
-| `components/analytics/FormFunnelCard.tsx`, `FieldDropOffCard.tsx` | **Registration form** and **Where people stop** |
+| `app/api/form-events/route.ts` | `POST /api/form-events`: one form step, for an event (`e`) or a group (`g`) |
+| `lib/formAnalytics/{normalize,record,store,flush,read}.ts` | Form counting rules, request side, Redis counters (`yuyu:fa:*`, group forms `yuyu:fga:*`), the flushes and the read models |
+| `components/analytics/FormFunnelCard.tsx`, `FieldDropOffCard.tsx` | **Registration form** and **Where people stop**, on the event tab (`EventFormFunnelCard`, `EventFieldDropOffCard`) and the group page (`GroupFormFunnelCard`, `GroupFieldDropOffCard`) |
 | `components/super-admin/PageAnalyticsControl.tsx`, `app/actions/instance-settings.ts` | The super-admin switch (`setPageAnalyticsEnabled`), one switch for page visits and form counting |
 | `app/super-admin/adoption/page.tsx`, `lib/featureAdoption.ts` | The Adoption page |
 
@@ -74,7 +74,7 @@ The sections, in page order, each shown only when it has something to show:
 | **Sign-ups, cancellations and the waitlist** | From the [status history](#registration-status-history): sign-ups recorded against today's registrations, sign-ups above and cancellations below the line per day, cancellations by reason and by how long before the start, waitlist promotions (automatic or by an organiser) with the median wait, approvals with the median time to decide, and after the event no-shows by how they got their place | `loadStatusHistory` |
 | **Page visits** | See [Page visits](#page-visits) | `loadEventPageVisits` |
 | **Emails** | Emails sent, delivered of the tracked recipients, failed and skipped, and visits and sign-ups from the emails' own links, over the event's latest 500 broadcasts. Viewers who can send emails (owners and admins) also see the latest three by subject | `loadEmailReachSummary` |
-| **Registration form**, **Where people stop** | See [Registration form](#registration-form) | `loadEventFormFunnel`, `loadEventFieldDropOff` |
+| **Registration form**, **Where people stop** | See [Registration form](#registration-form). A grouped event shows a short **Registration form** note instead, because its guests register through the group's form: owners and admins get a link to the group's page, where the [group's form](#event-group-forms) is counted | `loadEventFormFunnel`, `loadEventFieldDropOff` |
 
 Notes that apply across the tab:
 
@@ -129,7 +129,7 @@ The post-event PDF report is unchanged and is described in [Feedback, certificat
 
 ## Event group analytics
 
-An event group's dashboard page (`/dashboard/:orgSlug/groups/:groupId`, owners and admins only, like the rest of the page) has two analytics sections. See also [Event groups](/features/event-groups).
+An event group's dashboard page (`/dashboard/:orgSlug/groups/:groupId`, owners and admins only, like the rest of the page) has three analytics sections: **How the group is going**, **Page visits**, and the group form's **Registration form** and **Where people stop**. See also [Event groups](/features/event-groups).
 
 **How the group is going** (`loadGroupAnalytics`) finds the group inside the organisation, then aggregates in PostgreSQL. Another organisation's group id gives nothing, and the page is a `404`.
 
@@ -154,6 +154,8 @@ Rules for this section:
 - **Bounded queries.** Each query covers at most 200 member events and 731 days.
 
 **Page visits** for the group page appear in the same card as on events, with **Bookings** per source instead of sign-ups; see [Event group pages](#event-group-pages).
+
+**Registration form** and **Where people stop** for the group page's form follow **How the group is going**, in the same cards as on events; see [Event group forms](#event-group-forms).
 
 ## Organisation analytics
 
@@ -353,7 +355,7 @@ The **Page visits** card (`PageVisitsCard`) appears on the event Analytics tab a
 
 ## Registration form
 
-How the registration form on a live event's public page is used is counted next to page visits (migration `20270113000200_form_analytics`). It follows the same switch, the same Do Not Track and Global Privacy Control rule and the same organiser rule. The form tracks only when the page renders the visit beacon, so never for organisers who can edit the event, on a team join link or on a series date. Per-person session replay and saved partial answers were rejected: they would store personal data nobody chose to send.
+How the registration form on a live event's public page is used is counted next to page visits (migration `20270113000200_form_analytics`). It follows the same switch, the same Do Not Track and Global Privacy Control rule and the same organiser rule. The form tracks only when the page renders the visit beacon, so never for organisers who can edit the event, on a team join link or on a series date. Per-person session replay and saved partial answers were rejected: they would store personal data nobody chose to send. An event group page's form is counted the same way, on the group: see [Event group forms](#event-group-forms).
 
 ### What the browser sends
 
@@ -397,6 +399,17 @@ The counting (`recordFormOutcome`) runs in `after()`, so the answer never change
 - **Where people stop card.** Per question in form order: how many left there, the furthest reached and how many needed a fix. Questions with fewer than 3 of each are added up under "Other questions", and removed questions share one row.
 - **Per tab, not per person.** The numbers count browser tabs.
 
+### Event group forms
+
+The events in an event group register only through the group page's form, so their own form cards would stay empty. The group's form is counted with the same rules into the group's own tables rather than spread over its events, because one booking can cover several events (migration `20270116000000_group_form_analytics`). The same super-admin switch covers it.
+
+- **The tracker.** `GroupRegistrationForm` runs `useFormFunnel` with a group target and sends the same steps to `POST /api/form-events` with the group id `g` instead of `e`. Both body shapes are strict, so a body with both `e` and `g` matches neither and is not counted. The group page passes the group id only when it renders the visit beacon, so never for the organisation's owners and admins or on a preview. The tab's state has its own `sessionStorage` key, `yy-form:g:<groupId>:<day>`.
+- **What is sent.** Keys of the group's current questions (`EventGroupField.key`, as `q:<key>`) and fixed built-in codes for the group form's own parts: `b:name`, `b:email`, `b:events` (event choice), `b:minor` (minor or adult), `b:guardian` (guardian name and phone), `b:phone` (the parent's phone), `b:consent` (guardian consent) and `b:children`. Every built-in inside a child's part (the child's name, age and events) is the one shared `b:children`, never one per child, so the number of children never becomes a question row. A group question asked of a child keeps its own key. Each child's part is marked `data-funnel-child`, and the tracker keeps a child's wrapper key with a `child:` prefix that no question key can contain, so it is never read as the contact's.
+- **Who is counted.** Only a published group (looked up and cached for a minute, as events are), with the same Do Not Track, Global Privacy Control, crawler and switch rules. Owners and admins are never counted: the tracker is not rendered for them, and the booking action counts no outcome for them.
+- **Outcomes.** The form adds `funnel: true` to its booking. `bookGroupPassesAction` takes `funnel` (and `visit`) off the request before anything else reads it, the rate limits and the strict booking schema included, so a malformed value never changes or blocks a booking. `recordGroupFormOutcome` then counts in `after()` one **sent** plus the outcome from `groupFormOutcome`: a created booking is **registered** (and whether from a phone), "you already have a booking" is **already registered** (`existing`), counted apart so a repeat never inflates the completion rate, and a refusal is closed, invalid, rate limited or other. **One booking request counts once**, however many people or events it holds. A rate-limited request is counted only for a group already in the in-process cache, and the owner and admin check runs only then, so a refused flood never reaches the database.
+- **Storage.** `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` mirror the event tables, keyed by `groupId` and cascading from `EventGroup`, with the same CHECKs (`EventGroupFormDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_key_shape`) and the same 250-key cap. The counters have their own Redis keys, `yuyu:fga:c:<day>:<groupId>` and `yuyu:fga:f:<day>:<groupId>`, queued in `yuyu:fga:dirty`, apart from the event form's `yuyu:fa:`. `flushGroupFormAnalytics` moves them right after the event form flush.
+- **Reading.** `loadGroupFormFunnel` sums the group's rows (all time, with the chart over the last 30 days) and takes page views from the group page's own visit counts (`EventGroupPageDailyStat`). `loadGroupFieldDropOff` lists the built-ins first, then the group's questions in their order. On the group card, completion is "Booked out of started", the phone share is "Of new bookings", and the caption says each booking counts once. **Where people stop** adds that each child's name, age and events count together under **Children**.
+
 ## Super-admin Adoption page
 
 `/super-admin/adoption` (**Adoption** in the super-admin top bar) is read-only and calls `requireSuperAdminMfa()` itself. `lib/featureAdoption.ts` counts from existing tables when the page opens; nothing is tracked for it.
@@ -413,7 +426,7 @@ Drafts and cancelled events are left out. See [Super admin](/features/super-admi
 
 - It takes effect at once on the server that saved it and within 30 seconds on the others.
 - Counts already made stay until their events or groups are deleted.
-- The built-in privacy policy's **Page visit counts** section describes event and group page visits and registration form counting. A saved custom policy is not changed (see [Branding and legal pages](/features/instance-branding-and-legal)).
+- The built-in privacy policy's **Page visit counts** section describes event and group page visits and registration form counting on both kinds of page, including how many times the form was sent by someone already registered (dated 25 December 2026). A saved custom policy is not changed (see [Branding and legal pages](/features/instance-branding-and-legal)).
 - The status history and broadcast counts do not depend on this switch, because they record nothing about visitors.
 
 ## Invariants
@@ -474,22 +487,23 @@ Drafts and cancelled events are left out. See [Super admin](/features/super-admi
 | `tests/integration/org-analytics.db.test.ts` | Every filter, basis, zone and tab, the timeout inside a snapshot, and the CSV (filtered rows, audit with filter names only, the same empty `404` for every refusal, `429`) |
 | `tests/unit/page-analytics.test.ts`, `short-link-resolve.test.ts`, `group-booking-visit-credit.test.ts` | Normalisation, the `e`/`g` union, group keys, the 50-source cap, short-link visits for live targets only, booking credit only for a created booking |
 | `tests/integration/page-analytics.db.test.ts`, `group-page-analytics.db.test.ts`, `page-analytics-redis.db.test.ts` | Counting and exactly-once flush, every not-counted case returning the same empty `204`, owners and admins never counted on group pages, group bookings credited once, the Redis store |
-| `tests/unit/form-analytics.test.ts`, `form-funnel-tracker.test.ts`, `form-analytics-read.test.ts` | The strict body, live-form keys, the 250-key cap, signed deltas and `POST /api/rsvp` outcomes; the browser state machine; step percentages and the per-question table |
+| `tests/unit/form-analytics.test.ts`, `form-funnel-tracker.test.ts`, `form-analytics-read.test.ts` | The strict body (and the group body with `g`), live-form keys, the group form's built-in codes with children as one `b:children`, the 250-key cap, signed deltas, `POST /api/rsvp` and group booking outcomes; the browser state machine and group storage keys; step percentages and the per-question table |
 | `tests/integration/form-analytics.db.test.ts`, `form-analytics-redis.db.test.ts` | Counting through both routes, never below zero, the switch, the read models; the Redis store |
+| `tests/integration/group-form-analytics.db.test.ts` | Group form steps counted in the group tables only, unpublished groups and opted-out visitors never, the switch and a deleted group; booking outcomes (new, already registered, refused, rate limited), owners and admins never counted; the group read model |
 | `tests/integration/feature-adoption.db.test.ts` | The Adoption page's counts |
-| `tests/e2e/event-analytics-insights.spec.ts`, `door-analytics-live.spec.ts`, `rsvp-status-history.spec.ts`, `form-funnel.spec.ts`, `broadcast-reach.spec.ts`, `org-analytics.spec.ts`, `group-analytics.spec.ts`, `group-page-visits.spec.ts`, `page-visits.spec.ts` | Each surface in a real browser, including what a co-organiser may not see and that form bodies never carry typed text |
+| `tests/e2e/event-analytics-insights.spec.ts`, `door-analytics-live.spec.ts`, `rsvp-status-history.spec.ts`, `form-funnel.spec.ts`, `group-form-funnel.spec.ts`, `broadcast-reach.spec.ts`, `org-analytics.spec.ts`, `group-analytics.spec.ts`, `group-page-visits.spec.ts`, `page-visits.spec.ts` | Each surface in a real browser, including what a co-organiser may not see and that form bodies never carry typed text |
 
 ```bash
 npx vitest run tests/unit/event-analytics-timing.test.ts tests/unit/rsvp-status-history.test.ts tests/unit/org-analytics-filters.test.ts tests/unit/form-analytics.test.ts tests/unit/page-analytics.test.ts
-npm run test:integration -- tests/integration/rsvp-status-history.db.test.ts tests/integration/org-analytics.db.test.ts tests/integration/form-analytics.db.test.ts tests/integration/group-page-analytics.db.test.ts
-npx playwright test tests/e2e/org-analytics.spec.ts tests/e2e/form-funnel.spec.ts
+npm run test:integration -- tests/integration/rsvp-status-history.db.test.ts tests/integration/org-analytics.db.test.ts tests/integration/form-analytics.db.test.ts tests/integration/group-page-analytics.db.test.ts tests/integration/group-form-analytics.db.test.ts
+npx playwright test tests/e2e/org-analytics.spec.ts tests/e2e/form-funnel.spec.ts tests/e2e/group-form-funnel.spec.ts
 ```
 
 ## Further reading
 
 - [docs/FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md) (Event analytics, Organisation analytics, Page visits, Registration form, Email reach)
-- [docs/ARCHITECTURE.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/ARCHITECTURE.md) ("Registration status history") and [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md) ("Page visits", "Group analytics")
-- [docs/SECURITY.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/SECURITY.md), [docs/DECISIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DECISIONS.md) (2026-12-24) and [docs/PERFORMANCE.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PERFORMANCE.md) ("Organisation analytics")
+- [docs/ARCHITECTURE.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/ARCHITECTURE.md) ("Registration status history") and [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md) ("Page visits", "Registration form", "Group analytics")
+- [docs/SECURITY.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/SECURITY.md), [docs/DECISIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DECISIONS.md) (2026-12-24, and 2026-12-25 for event group forms) and [docs/PERFORMANCE.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PERFORMANCE.md) ("Organisation analytics")
 - [Permissions](/architecture/permissions), [Background jobs](/architecture/background-jobs), [Data model](/architecture/data-model)
 - [Operations](/deploy/operations) for the migrations, Redis keys and the trigger grant
 - [Super admin](/features/super-admin) for the switch and the Adoption page

@@ -186,6 +186,7 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Page visits | `page-analytics`, `page-analytics-redis` (skipped without `REDIS_URL`) | `page-analytics`, `short-link-resolve`, `same-origin-guard`, `privacy-policy` | `page-visits` (now also speaker and session pages) |
 | Event group page visits and analytics | `group-page-analytics`, `event-group-analytics` | `page-analytics`, `group-booking-visit-credit`, `short-link-resolve`, `event-group-analytics` | `group-page-visits`, `group-analytics` |
 | Registration form funnel | `form-analytics`, `form-analytics-redis` (skipped without `REDIS_URL`) | `form-analytics`, `form-funnel-tracker`, `form-analytics-read`, `same-origin-guard` | `form-funnel` |
+| Event group registration form | `group-form-analytics` | `form-analytics` (group body, built-in codes, children as one, booking outcomes), `form-funnel-tracker` (group storage keys), `privacy-policy` | `group-form-funnel` |
 | Broadcast reach | `broadcast-delivery-counts` | `outbox-broadcast-delivery-counts`, `broadcast-links`, `instance-admin-actions` | `broadcast-reach` |
 | Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
 | Registration dialog after the last place | | `registration-dialog` | `redesign-journeys` (tightened) |

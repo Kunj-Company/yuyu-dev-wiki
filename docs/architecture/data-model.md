@@ -1,6 +1,6 @@
 # Data model
 
-Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (83 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
+Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
 
 ## Key files
 
@@ -34,7 +34,7 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (83 models)
 | Feedback | `EventFeedbackForm`, `EventFeedbackField`, `EventFeedbackResponse`, `EventFeedbackAnswer` |
 | Webhooks | `WebhookEndpoint`, `WebhookDelivery` |
 | Operations | `AuditEvent`, `OperationalHeartbeat`, `InstanceSetting`, `Asset`, `SavedView` |
-| Analytics | `EventPageDailyStat`, `EventTrafficSource`, `EventGroupPageDailyStat`, `EventGroupTrafficSource` (page visits), `EventFormDailyStat`, `EventFormFieldDailyStat` (registration form use), all daily totals only; `RsvpStatusChange` (registration status history, written by a trigger). See [Analytics](/features/analytics) |
+| Analytics | `EventPageDailyStat`, `EventTrafficSource`, `EventGroupPageDailyStat`, `EventGroupTrafficSource` (page visits), `EventFormDailyStat`, `EventFormFieldDailyStat`, `EventGroupFormDailyStat`, `EventGroupFormFieldDailyStat` (registration form use on event and event group pages), all daily totals only; `RsvpStatusChange` (registration status history, written by a trigger). See [Analytics](/features/analytics) |
 
 ### Core entities
 
@@ -133,6 +133,7 @@ CHECK constraints (migration in brackets):
 | `EventBroadcast_delivery_counts_shape` | `deliveredCount`, `failedCount` and `skippedCount` all null (sent before counting began) or all set, none negative. Added `NOT VALID`, then validated | `20270113000100_broadcast_delivery_counts` |
 | `EventFormDailyStat_counts_non_negative`, `EventFormFieldDailyStat_counts_non_negative` | Form counts never below zero | `20270113000200_form_analytics` |
 | `EventFormFieldDailyStat_key_shape` | `fieldKey` is a question key (`[A-Za-z0-9_]{1,64}`) or `@` and a built-in code (`@[A-Za-z]{1,24}`, such as `@email` or `@other`) | same |
+| `EventGroupFormDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_key_shape` | The same rules for event group forms (a group question key, `EventGroupField.key`, or `@` and a built-in code) | `20270116000000_group_form_analytics` |
 
 Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 
@@ -184,10 +185,11 @@ All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md
 | `20270113000200_form_analytics` | `EventFormDailyStat`, `EventFormFieldDailyStat` (both cascade from `Event`). The switch is the existing `InstanceSetting.pageAnalyticsEnabled` |
 | `20270113000300_org_analytics_indexes` | Indexes `Event (organisationId, startDateTime)`, `RSVP (eventInstanceId, createdAt)` and `EventFeedbackResponse (formId, submittedAt)`, all `CREATE INDEX IF NOT EXISTS` |
 | `20270113000400_org_analytics_people_index` | Index `RSVP (attendeeKey, eventId)`, for new and returning people in organisation analytics |
+| `20270116000000_group_form_analytics` | `EventGroupFormDailyStat`, `EventGroupFormFieldDailyStat` (both cascade from `EventGroup`). No new columns, no enum values |
 
 ## Conventions
 
-- **Ids** are `String @id @default(cuid())` on almost every model. Exceptions use natural keys: composite ids such as `ApiClientScope (apiClientId, scope)` and `EventSessionSpeaker (eventSessionId, speakerId)`, `EventCrewJoinLink.eventId`, `OperationalHeartbeat.key`, the page visit tables `EventPageDailyStat (eventId, day)`, `EventTrafficSource (eventId, day, source, medium, campaign)` and their group versions keyed by `groupId`, and the form tables `EventFormDailyStat (eventId, day)` and `EventFormFieldDailyStat (eventId, day, fieldKey)`. `InstanceSetting` has a plain `id String @id` with no cuid default. `RsvpStatusChange.id` is a UUID set by its trigger (`gen_random_uuid()`). `RSVP.checkInToken` uses `cuid(2)`.
+- **Ids** are `String @id @default(cuid())` on almost every model. Exceptions use natural keys: composite ids such as `ApiClientScope (apiClientId, scope)` and `EventSessionSpeaker (eventSessionId, speakerId)`, `EventCrewJoinLink.eventId`, `OperationalHeartbeat.key`, the page visit tables `EventPageDailyStat (eventId, day)`, `EventTrafficSource (eventId, day, source, medium, campaign)` and their group versions keyed by `groupId`, and the form tables `EventFormDailyStat (eventId, day)` and `EventFormFieldDailyStat (eventId, day, fieldKey)` and their group versions keyed by `groupId`. `InstanceSetting` has a plain `id String @id` with no cuid default. `RsvpStatusChange.id` is a UUID set by its trigger (`gen_random_uuid()`). `RSVP.checkInToken` uses `cuid(2)`.
 - **Timestamps** are `createdAt DateTime @default(now())`, plus `updatedAt @updatedAt` where edits matter. Prisma stores `DateTime` as `timestamp(3)` holding UTC wall-clock time.
 - **Raw SQL timestamps go through `lib/sqlTimestamp.ts`.** A JS `Date` bound into `$queryRaw` is sent as `timestamptz` and shifted by the session `TimeZone`. Use `sqlUtcTimestamp(date)` and `SQL_UTC_NOW` instead (used in `lib/core/attendanceCheck.ts`, `lib/core/judging.ts`, `lib/webhooks/delivery.ts`). `tests/integration/raw-sql-timezone.db.test.ts` covers it.
 - **Secrets are stored as digests or ciphertext only.** Examples include `Team.manageTokenHash`, `AttendanceCheck.tokenHash`, `PassBooking.manageTokenHash`, `OrganisationInvite.tokenHash`, `Session.sessionToken` and `MobileSession` token hashes (SHA-256), `MobileRefreshTokenHistory.tokenHash`, `User.mfaSecretEncrypted` (AES-256-GCM under an HKDF subkey) and `User.recoveryCodeHashes` (HMAC). Ticket tokens (`RSVP.checkInToken`) and pass `scanCode`/`viewToken` are bearer values stored as is, like before; the offline roster carries only their hashes. Some field comments (for example on `User.mfaSecretEncrypted`) say "never expose or log".

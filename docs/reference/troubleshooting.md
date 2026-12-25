@@ -280,7 +280,8 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 ### Page visits or registration form counts don't appear
 
 - **Check, in order:** Super admin → Settings → **Count page visits and registration form use** is on (the setting is cached for 30 seconds per process); the visitor's browser does not send Do Not Track or Global Privacy Control; you are not testing as an organiser who can edit the event, or as an owner or admin of an event group's organisation (they are never counted); the event (or group) is published with a released website; and the scheduler is running, since counts move from Redis into PostgreSQL only on its one-minute pass (check the heartbeat under Super admin → Operations).
-- **Cause of lost counts:** counters wait in Redis under `yuyu:pa:` (event group pages `yuyu:pa:g:`) and `yuyu:fa:` and expire after 3 days, so a scheduler stopped for longer loses that time's counts. Without `REDIS_URL` each process keeps its own in-process counters.
+- **A grouped event's form cards stay empty:** its guests register through the group's form, which is counted on the group. Its Analytics tab shows a note instead; the **Registration form** and **Where people stop** cards are on the group's dashboard page (owners and admins).
+- **Cause of lost counts:** counters wait in Redis under `yuyu:pa:` (event group pages `yuyu:pa:g:`), `yuyu:fa:` and `yuyu:fga:` (event group forms) and expire after 3 days, so a scheduler stopped for longer loses that time's counts. Without `REDIS_URL` each process keeps its own in-process counters.
 
 ### Pages break behind Cloudflare
 
