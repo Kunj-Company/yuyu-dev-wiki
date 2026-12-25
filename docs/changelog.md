@@ -2,7 +2,7 @@
 
 This page summarises the Yuyu changelog for developers: what changed in each release, which migrations and settings came with it, and what to do when you upgrade. It is a digest, not a copy. The full, authoritative text is [`CHANGELOG.md` in the Yuyu repository](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md), which follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Yuyu releases are **named by date**, not by version number: `package.json` stays at `0.1.0` and releases are not yet tagged in git. This wiki was verified against Yuyu commit `0906edfe` (2026-12-24). Anything newer in the upstream changelog is not reflected here.
+Yuyu releases are **named by date**, not by version number, and `package.json` stays at `0.1.0`. The first tagged GitHub release is `v0.5.0` ("Yuyu 0.5", 25 December 2026, Yuyu commit `390ee3c1`). This wiki was verified against Yuyu commit `0906edfe` (2026-12-24). Anything newer in the upstream changelog is not reflected here.
 
 ::: tip Reading the entries
 Bullets link to the wiki page that explains the area. Migration names are exact; the full list with lock notes is in [Operations](/deploy/operations).

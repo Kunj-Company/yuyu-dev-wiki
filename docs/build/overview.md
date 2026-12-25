@@ -71,7 +71,7 @@ What the source commits to, and what it does not.
 
 Other facts that affect planning:
 
-- **Yuyu has no tagged releases.** `CHANGELOG.md` says releases are named by date and `package.json` stays at `0.1.0`. A client cannot ask the server for a Yuyu version. Use the OpenAPI file and the contract test as the version boundary.
+- **Yuyu versions are loose.** Releases are named by date in `CHANGELOG.md`, `package.json` stays at `0.1.0`, and the only GitHub release tag so far is `v0.5.0` (25 December 2026). A client cannot ask the server for a Yuyu version. Use the OpenAPI file and the contract test as the version boundary.
 - **Fixtures are the quickest compatibility check.** `docs/mobile-api-fixtures/` holds one JSON file per response shape. Both mobile clients decode their copy strictly in their test suites, so contract drift fails their builds. See [Build a client app](/build/client-apps).
 - **Contract copies go stale.** The `yuyu-android` and `yuyu-ios` repositories keep their own copies of the spec and fixtures. On 23 December 2026 the Android copy was brought to the server's `1.6.0` (Android pull request #11), while the iOS copy still lagged: it lacks the team, judging, per-day and event-group responses. Always refresh from the server repository before relying on a copy.
 - **Plan for several instances.** Each Yuyu instance is self-hosted and may run a different build. Read `GET /api/mobile/v1/auth/config` and handle unknown codes and missing optional fields.
