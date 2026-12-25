@@ -160,7 +160,7 @@ All analytics are counted in Yuyu's own database, with no outside analytics serv
   - page visits, the reach of the event's emails (delivered, failed, skipped, and visits and sign-ups from their links), and the registration form funnel: opened, started, left without registering, and the question where people stopped
 - A response rate, responses per day and choice-question counts on the Feedback tab.
 - **How each date went** on a recurring series: going, waitlist, checked in, turnout and how far ahead people signed up.
-- **How the group is going** on an event group: bookings, passes, walk-ins, a pass-to-activity funnel, people per booking, children and ages, each event's uptake, and check-ins per day, plus the group page's visits and the bookings each source brought.
+- **How the group is going** on an event group: bookings, passes, walk-ins, a pass-to-activity funnel, people per booking, children and ages, each event's uptake, and check-ins per day, plus the group page's visits and the bookings each source brought, and the group registration form funnel: opened, started, new bookings, already registered, refusals and the question where people stopped (each booking counted once, every child's part as one **Children** entry).
 - An organisation **Analytics** workspace for owners and admins:
   - custom periods and time zone, read as events held in the period or activity in it, compared with the previous period or last year
   - event and people filters (tags, format, privacy, kind, group, team, audience size, accounts or guests, children, walk-ins, crew, new or returning)

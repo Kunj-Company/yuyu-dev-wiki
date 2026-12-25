@@ -4,6 +4,13 @@ Decisions made while building and maintaining the Yuyu developer wiki, newest fi
 
 ## 2026-12-25
 
+### Registration form counts for event group forms (Yuyu PR #180)
+
+- **Decision:** the group form is documented as a subsection of the Analytics page's **Registration form** section (`/features/analytics#event-group-forms`), with a short summary on the Event groups page and links from the reference, architecture and design pages. It is the event form's counting with a second scope (its own tables, Redis prefix `yuyu:fga:` and flush), so describing it beside the event rules avoids repeating them.
+- **Model count:** the data model page now says 86 models, which is what `prisma/schema.prisma` holds on the branch. That count includes `OrganisationEmailTemplate` from Yuyu #164 (organisation email templates), which was merged after the last re-verification and is not yet documented in this wiki. For the same reason the group form migration is row 26 in the Operations migration table, although `20270115000000_organisation_email_templates` sorts before it; renumber when #164 is documented.
+- **Rollback wording follows the code, not a guess:** Operations says an older release ignores the two new tables, as Yuyu's `docs/PRODUCTION_RELEASE.md` does. It does not say the older release ignores `funnel` on a group booking, because the older `groupBookingSchema` is strict.
+- **No roadmap change:** no card on the board was this feature.
+
 ### Every Yuyu change updates the wiki in the same piece of work
 
 - **Decision:** Yuyu's `AGENTS.md` and `CLAUDE.md` now ask every agent that changes Yuyu to update this wiki too: the affected pages on a `docs/<short-name>` branch, a passing `npm run build`, and a wiki pull request linked from the Yuyu pull request, merged only after the Yuyu change is merged. A Yuyu change that affects no page says so in its pull request. This repository gained its own `AGENTS.md` and `CLAUDE.md` with the rules agents need here.

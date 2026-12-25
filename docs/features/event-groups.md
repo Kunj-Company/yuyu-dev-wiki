@@ -27,6 +27,7 @@ Under the hood every event a pass is registered for is an ordinary `RSVP` with `
 | `components/group-passes/*` | Registration form (`GroupRegistrationForm`), folded description (`GroupDescription`), overlap warning, pass and manage UI |
 | `lib/eventGroupAnalytics.ts`, `lib/eventGroupAnalyticsMetrics.ts`, `components/event-groups/GroupAnalyticsSection.tsx` | **How the group is going** on the group's dashboard page |
 | `lib/groupPageViewer.ts`, `GroupPageVisitBeacon` in `components/analytics/PageVisitBeacon.tsx` | Group page visits: who sees the beacon, and the beacon itself |
+| `lib/formAnalytics/*`, `GroupFormFunnelCard` and `GroupFieldDropOffCard` in `components/analytics/` | Group registration form counting and its two cards ([Analytics](/features/analytics#event-group-forms)) |
 
 ## How it works
 
@@ -189,11 +190,12 @@ After the group and every one of its events have ended, owners and admins can ru
 
 ### Page visits and analytics
 
-The group's dashboard page (`/dashboard/:orgSlug/groups/:groupId`, owners and admins only) has two analytics sections. Both are described in full on [Analytics](/features/analytics#event-group-analytics).
+The group's dashboard page (`/dashboard/:orgSlug/groups/:groupId`, owners and admins only) has three analytics sections: page visits, **How the group is going**, and the group form's **Registration form** and **Where people stop**. All are described in full on [Analytics](/features/analytics#event-group-analytics).
 
 - **Page visits** (migration `20270111000000_event_group_page_analytics`). The published group page renders `GroupPageVisitBeacon`, which sends `POST /api/visits` with the group id `g` instead of an event id. The beacon is never rendered for the organisation's owners and admins, on the published page or the preview (`loadGroupPageForViewer`), and the server counts a group only while it is published. Do Not Track, Global Privacy Control, crawlers and the super-admin switch apply as for events.
 - **Bookings are credited, once each.** The registration form sends the tab's remembered visit source with the booking as `visit`. `bookGroupPassesAction` takes it off before the strict booking schema and credits it in `after()`, only when a booking was created. One booking counts as one sign-up, however many people or events it holds. The group's events get no visit counts from the group page.
 - **Storage.** The counts go to `EventGroupPageDailyStat` and `EventGroupTrafficSource` (cascading from `EventGroup`) through Redis keys `yuyu:pa:g:*`, flushed every minute with the event counts. Organisation analytics adds a group's page when any of its events is in the period.
+- **Registration form** (migration `20270116000000_group_form_analytics`). The group's events register through the group's form, so their own form cards would stay empty; a grouped event's Analytics tab shows a note pointing to the group's page instead. The group form is counted like an event's form, on the group: `GroupRegistrationForm` sends steps to `POST /api/form-events` with `g`, question keys and fixed built-in codes only (event choice, minor, guardian, parent's phone, consent, and one shared **Children** entry for every child), and `bookGroupPassesAction` counts the outcome of a request carrying `funnel: true`, once per booking request, with "already registered" counted apart from new bookings. The flag is taken off before the rate limits and the strict booking schema, and counting runs in `after()`, so it never blocks or changes a booking. Owners and admins, previews of an unpublished group, Do Not Track, Global Privacy Control and crawlers are not counted. Counts go through Redis keys `yuyu:fga:*` into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` (cascading from `EventGroup`). See [Event group forms](/features/analytics#event-group-forms).
 - **How the group is going** (`loadGroupAnalytics`) shows bookings, passes, places and walk-ins; a funnel from pass to main-entry check-in to activity; walk-ins against pre-booked places; bookings over time; people per booking; children, minors and age buckets; each event's places, waitlist, check-ins and activity uptake; and check-ins per day. It shows counts only, with buckets of 1–4 people shown as "fewer than 5", crew left out, and draft and cancelled events listed but left out of totals. Cancellations are not counted, because a cancelled place is deleted.
 
 ### Who can manage groups
@@ -220,6 +222,7 @@ All paths that could race lock the same rows, always group first, then events in
 - **Walk-ins are admitted under the `Event` row lock**, created and checked in in one transaction, and overridden only by registration managers or an allowed station.
 - **Personal data removal keeps attendance.** Never delete registrations or check-in history in it.
 - **Group analytics are counts only.** Never select names, contact emails, scan codes, tokens, guardian details or answers into `loadGroupAnalytics`, and keep small buckets hidden.
+- **Counting never touches a booking.** Strip `visit` and `funnel` in `bookGroupPassesAction` before anything reads the request, count only in `after()`, and never count owners and admins. A child's part of the form reports only the shared `b:children` (or a group question's key), never anything per child.
 
 ## Making changes
 
@@ -242,6 +245,7 @@ All paths that could race lock the same rows, always group first, then events in
 | `tests/integration/group-personal-data.db.test.ts`, `account-export-bookings.db.test.ts` | Removing personal details, the personal data export |
 | `tests/unit/event-group-analytics.test.ts`, `tests/integration/event-group-analytics.db.test.ts`, `tests/e2e/group-analytics.spec.ts` | How the group is going: suppression, uptake, the funnel and timeline; organisation scoping, crew and cancelled events left out, no names or secrets |
 | `tests/unit/group-booking-visit-credit.test.ts`, `tests/integration/group-page-analytics.db.test.ts`, `tests/e2e/group-page-visits.spec.ts` | Group page visits: the `g` body, owners and admins never counted, unpublished groups never counted, one credit per created booking |
+| `tests/unit/form-analytics.test.ts`, `form-funnel-tracker.test.ts`, `tests/integration/group-form-analytics.db.test.ts`, `tests/e2e/group-form-funnel.spec.ts` | Group registration form counting: the `g` body, the group form's built-in codes, children as one `b:children`, booking outcomes counted once with "already registered" apart, owners and admins and unpublished groups never counted, the two cards on the group page and the note on a grouped event's Analytics tab |
 | `tests/e2e/guest-answer-filter.spec.ts` | Guests · People on a grouped event opens with **Any answer** and filters by an answer (#161) |
 | `tests/e2e/event-groups.spec.ts`, `group-passes.spec.ts`, `group-booking-children.spec.ts`, `phone-country-code.spec.ts`, `walk-in-entry.spec.ts`, `station-check-in-all.spec.ts` | Organiser screens, the form-first group page, registering with children, phone country codes, the pass and manage page, walk-ins, Check in all |
 
