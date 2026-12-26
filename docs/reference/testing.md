@@ -197,6 +197,15 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Personal data registry | `personal-data-registry`, `account-export-bookings`, `group-personal-data` | `personal-data-registry`, `account-data-export` | |
 | Account deletion, email change, guests' data | `account-deletion`, `account-email-change`, `guest-data` | `account-lifecycle-mail`, `guest-data` | `account-deletion`, `guest-data` |
 | Retention policies | `retention-policies` | `retention-policy`, `retention-notice-email`, `retention` | `retention-policies` |
+| Structured data (2027 roadmap) | `structured-data` | `structured-data` | `event-structured-data` |
+| Calendar feeds | `calendar-feeds`, `calendar-feed-recovery` | `calendar-feeds`, `proxy-calendar-feeds`, `ticket-calendar-route` | `calendar-feeds` |
+| Followers | `organisation-followers` | `followers`, `email-unsubscribe-route` | `org-followers` |
+| Share kits | `share-kits` | `share-kits`, `share-kit-routes` | `share-kits` |
+| Personal agenda | `agenda` | `agenda`, `agenda-rate-limit` | `personal-agenda` |
+| Session check-in | `session-check-in`, `check-in-lists`, `check-in-lists-mobile` | `session-check-in`, `mobile-check-in-lists-dto` | `session-check-in` |
+| Now and next screen | `now-screen` | `now-screen`, `kiosk-path` | `now-screen` |
+| Call for speakers | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` |
+| Speaker portal | `speaker-portal` | `speaker-portal`, `speaker-portal-actions`, `speaker-portal-routes` | `speaker-portal` |
 
 The organisation analytics tab timing is measured by `tests/perf/org-analytics.perf.ts` against a seeded `PERF_DATABASE_URL` (see "Organisation analytics" in `docs/PERFORMANCE.md`); like the other perf files it is not part of the unit or integration suites.
 

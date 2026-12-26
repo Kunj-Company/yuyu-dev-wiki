@@ -34,12 +34,12 @@ yuyu/
 | Path | Contents |
 | --- | --- |
 | `app/(auth)/` | `/login`, `/reset-password`, `/verify-email` |
-| `app/[orgSlug]/` | Public organisation page, and under `[eventSlug]/` the event page, `schedule`, `sessions`, `speakers`, `feedback` (with `feedback/certificate`, the emailed certificate link), `projects`, `results`, `check-in` (PIN station), `team` (join link). `i/` holds series instances and `g/[groupSlug]` the public event-group page |
-| `app/account/` | Profile, `registrations`, `organisations`, `security`, `teams`, `submissions` |
+| `app/[orgSlug]/` | Public organisation page, and under `[eventSlug]/` the event page, `schedule`, `sessions`, `speakers`, `feedback` (with `feedback/certificate`, the emailed certificate link), `projects`, `results`, `check-in` (PIN station), `team` (join link), `now` (the "Now and next" screen), `call-for-speakers`. `i/` holds series instances and `g/[groupSlug]` the public event-group page |
+| `app/account/` | Profile, `registrations`, `organisations`, `security`, `teams`, `submissions`, `speaking` (the speaker portal for a verified address) |
 | `app/dashboard/` | Organisation dashboard: `(home)` (the landing page), `security`, and `[orgSlug]/` with `(overview)`, `analytics` (organisation analytics), `event/[eventId]`, `groups` (event groups), `members`, `series`, `settings`, plus `org/new` |
 | `app/super-admin/` | Instance admin pages, including `settings/legal` for the privacy policy and terms. Every `page.tsx` calls `await requireSuperAdminMfa()` |
 | `app/super-admin-mfa/` | The TOTP step-up prompt |
-| `app/ticket/`, `team/`, `submit/`, `attend/`, `crew/`, `join/`, `pass/` | Capability-link pages opened by bearer tokens. `pass/` holds the event-group pass (`[viewToken]`), its manage page (`manage/[token]`) and **Print all passes** (`print/[tokens]`) |
+| `app/ticket/`, `team/`, `submit/`, `attend/`, `crew/`, `join/`, `pass/`, `display/`, `proposal/`, `speaker/`, `follow/confirm/` | Capability-link pages opened by bearer tokens (`display/` is the "Now and next" display link, `proposal/` a call-for-speakers proposal, `speaker/` the speaker portal, `follow/confirm/` a follow confirmation). `pass/` holds the event-group pass (`[viewToken]`), its manage page (`manage/[token]`) and **Print all passes** (`print/[tokens]`) |
 | `app/embed/` | Framable public event card and RSVP |
 | `app/help/` | Help centre routes rendering `content/help/` |
 | `app/discover/`, `search/`, `about/`, `features/`, `privacy/`, `terms/` | Public marketing and discovery pages |
@@ -55,6 +55,12 @@ yuyu/
 | `api/rsvp`, `api/feedback`, `api/search`, `api/help` | Public JSON endpoints and the help search index. `api/feedback/certificate/claim` redeems an emailed certificate link |
 | `api/ticket/[token]/{download,status,events}` | Ticket download, check-in state, SSE stream |
 | `api/check-in/station` | PIN door station operations |
+| `api/check-in/station/lists` | Check-in lists and room mode at the PIN door station |
+| `api/calendar/*`, `api/ticket/[token]/calendar` | Calendar feeds and `.ics` downloads, reached through the proxy's rewrite of the public `.ics` addresses ([Calendar feeds](/features/calendar-feeds)) |
+| `api/follow`, `api/follow/confirm` | Signed-out follow requests and confirmations |
+| `api/now/[orgSlug]/[eventSlug]`, `api/display/[token]` | The "Now and next" screen's data |
+| `api/share-kit/[kind]/[id]`, `api/ticket/[token]/share-card` | Share kit images |
+| `api/session-resources/[resourceId]`, `api/events/[eventId]/speaker-slides/[resourceId]` | Speaker slides, public and for organisers |
 | `api/exports/{account,events,orgs}` | Audited CSV and JSON exports, including the organisation analytics CSV (`api/exports/orgs/[orgSlug]/analytics`) |
 | `api/reports/{event,instance}` | PDF reports |
 | `api/uploads/[...key]` | Application-controlled asset delivery |
@@ -72,7 +78,7 @@ Business rules live here, not in components or actions.
 
 | Module(s) | Role |
 | --- | --- |
-| `lib/core/*` | Mutation cores: check-in, check-in days, check-in lists, RSVP lifecycle/admin/cancel, teams, crew, judging, submissions, broadcasts, attendance check, programme, feedback settings, registration window, saved views, account profile and security, plus event groups (`eventGroups`, `groupPasses`, `passScan`, `passMainEntry`, `mainEntryNote`, `walkInEntry`, `walkInSettings`, `groupPersonalData`), and privacy and email (`accountDeletion`, `accountEmail`, `guestData`, `retention`, `emailPreferences`, `emailSuppressions`, `bounceMailboxReports`, `emailProviderEvents`) |
+| `lib/core/*` | Mutation cores: check-in, check-in days, check-in lists, RSVP lifecycle/admin/cancel, teams, crew, judging, submissions, broadcasts, attendance check, programme, feedback settings, registration window, saved views, account profile and security, calendar feeds, followers, share kits, agenda, "Now and next", session check-in, call for speakers and speaker portal, plus event groups (`eventGroups`, `groupPasses`, `passScan`, `passMainEntry`, `mainEntryNote`, `walkInEntry`, `walkInSettings`, `groupPersonalData`), and privacy and email (`accountDeletion`, `accountEmail`, `guestData`, `retention`, `emailPreferences`, `emailSuppressions`, `bounceMailboxReports`, `emailProviderEvents`) |
 | `auth.ts`, `authAdapter.ts`, `credentialsAuth.ts`, `googleSignIn.ts`, `mfa.ts`, `reauth.ts`, `superAdminMfa.ts` | Authentication |
 | `webSession.ts`, `sessionCookieName.ts`, `signOut.client.ts` | Server-side web sessions: each sign-in is a `Session` row (digest only), ended on sign-out. The cookie is `__Host-yuyu.session-token.v2` on HTTPS. Every sign-out goes through `signOut.client.ts`, which first clears saved offline rosters |
 | `knownDevice.ts`, `mfaLockout.ts`, `superAdminPosture.ts` | Sign-in protection: the signed known-device cookie (and the mobile apps' `deviceToken`) that skips only the account-wide sign-in ceiling, the per-account pause after wrong two-step codes, and the warning when the super-admin has no authenticator |
@@ -85,6 +91,7 @@ Business rules live here, not in components or actions.
 | `judgingCache.ts` | Per-event cache of the organiser judging aggregates on large hackathons |
 | `checkInMutations.ts`, `ticketCheckInEvents.ts`, `ticketStreamRegistry.ts`, `checkInStation.ts`, `stationPrivacy.ts`, `stationProofSignature.ts`, `checkInLists.ts`, `offline-checkin.client.ts` | Check-in and realtime. `ticketStreamRegistry.ts` caps open live ticket streams, and `stationPrivacy.ts` decides what the PIN station may show |
 | `checkInDays.ts`, `checkInDayPicker.ts`, `checkInDayState.ts`, `dayCheckInSnapshot.ts` | Separate check-in for each day (`docs/DAILY_CHECK_IN.md`). `checkInDays.ts` is shared with the offline client |
+| `sessionCheckIn.ts` | Session check-in rules: room windows (`pickRoomSession`), list names |
 | `outbox.ts`, `outboxWorker.ts`, `deliveryTurn.ts`, `email/*`, `broadcastTemplate.ts`, `mailboxKey.ts` | Email. `deliveryTurn.ts` makes email and webhook deliveries take turns between organisations, `email/sendRate.ts` paces sending, `email/personName.ts` decides whether a name is printed, and `mailboxKey.ts` keys per-mailbox sign-up limits |
 | `emailTemplates/*` | Organisation email templates: catalogue, template language, sanitiser and placement checks, presets, rendering, and the generated tables of the agent reference (see [Organisation email templates](/features/email-templates)) |
 | `email/categories.ts`, `email/emailKey.ts`, `email/unsubscribeToken.ts`, `email/unsubscribeLinks.ts`, `email/preferences.ts`, `email/suppressions.ts`, `email/bounce*.ts`, `email/verp.ts`, `email/messageReference.ts`, `email/providerEvents/*` | Email categories, unsubscribe and opt-outs, bounce and complaint handling (see [Email preferences](/features/email-preferences) and [Bounces and complaints](/features/email-bounces)) |
@@ -100,6 +107,7 @@ Business rules live here, not in components or actions.
 | `instanceBranding.ts`, `instanceBrandingSettings.ts`, `hostingCredit.ts`, `hostingCreditSettings.ts`, `privacyPolicy.ts`, `privacySettings.ts`, `legalPages.ts`, `legalMarkup.ts`, `termsOfUse.ts`, `termsSettings.ts` | Instance branding and home page, hosting credit, and the editable privacy policy and terms |
 | `storage/index.ts`, `imageValidation.ts`, `uploadUrl.ts`, `uploadCleanup.ts`, `imageWork.ts`, `instanceLogoImage.ts`, `og/render.tsx` | Media. `uploadCleanup.ts` deletes replaced and unused uploads (a new image column must be added to `referencedUploadKeys`), and `imageWork.ts` limits heavy image work to two slots per process |
 | `timeZone.ts`, `recurrence.ts`, `sqlTimestamp.ts`, `format/*` | Dates. Build `Intl` formatters through `format/intlCache.ts` |
+| `structuredData.ts`, `calendarFeeds.ts`, `calendarInvite.ts`, `calendarPaths.ts`, `shareKits.ts`, `shareKitData.ts`, `agenda.ts`, `nowScreen.ts`, `followers/*`, `speakerCall.ts`, `proposalReview.ts`, `proposalDecisions.ts`, `speakerPortal.ts` | Pure rules behind the public programme and audience features: [structured data](/features/structured-data), [calendar feeds](/features/calendar-feeds), [share kits](/features/share-kits), [personal agenda](/features/personal-agenda), [Now and next](/features/now-and-next), [followers](/features/followers), [call for speakers](/features/call-for-speakers), [speaker portal](/features/speaker-portal) |
 | `help/*` | Help-centre access and content lookup |
 | `db.ts` | The shared Prisma client |
 

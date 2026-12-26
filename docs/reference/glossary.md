@@ -9,8 +9,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Organisation** | The tenant. Owns events, series, assets, API clients and webhooks. Every dashboard check starts here | `Organisation` |
 | **Membership** | A user's role in an organisation: `OWNER`, `ADMIN` or `MEMBER` | `Membership`, `MembershipRole` |
 | **Collaborator / co-organiser** | A user with exact grants on one event or one series, without organisation-level rights | `EventCollaborator` |
-| **Grant** | One `EventPermission` value: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`. A grant never implies another | `EventPermission` |
+| **Grant** | One `EventPermission` value: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`. A grant never implies another | `EventPermission` |
 | **Judge-only** | A collaborator whose only grant is `JUDGE`. Sees only the judging workspace | `lib/eventAccess.ts` |
+| **Reviewer-only** | A non-member whose only grants are isolated ones (`REVIEW_PROPOSALS`, perhaps with `JUDGE`). Sees only the proposal review pages and, if a judge, the judging workspace | `isReviewerOnly` in `lib/eventDashboard/capabilities.ts` |
 | **Capabilities object** | Server-computed flags that decide which dashboard controls show. Visibility only: actions re-check | `eventCapabilities`, `seriesCapabilities` in `lib/eventDashboard/capabilities.ts` |
 | **Super admin** | The single instance operator, identified by `SUPER_ADMIN_EMAIL` | `requireSuperAdmin`, `requireSuperAdminMfa` in `lib/permissions.ts` |
 | **Step-up** | The fresh TOTP verification required for the super-admin area. The proof lasts 10 minutes | `app/super-admin-mfa/` |
@@ -34,6 +35,14 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Page visits** | Cookieless daily totals of views, visitors, phone views, short-link visits and sources for a live event's public page and programme. Nothing about a visitor is stored | `EventPageDailyStat`, `EventTrafficSource`, `lib/pageAnalytics/*` |
 | **Page section** | A block of the event website: `HERO`, `ABOUT`, `HIGHLIGHTS`, `SCHEDULE`, `SPEAKERS`, `SPONSORS`, `VENUE`, `FAQ`, `RESOURCES`, `CREW` | `EventPageSectionType` |
 | **Programme** | Sessions, tracks, rooms and speakers on the event website | `EventSession`, `EventScheduleTrack`, `EventSpeaker` |
+| **Track / room** | A programme track. Yuyu treats it as the room, stage or stream, so `?room=` filters and room mode both work on tracks | `EventScheduleTrack` |
+| **Personal agenda** | The sessions a guest starred, kept per registration | `AgendaItem`, `lib/core/agenda.ts` |
+| **Now and next screen** | The read-only venue screen at `/:org/:event/now`; a **display link** (`/display/:token`) opens it for events that aren't public | `EventNowScreen`, `lib/nowScreen.ts` |
+| **Call for speakers** | Public proposal collection with review and decisions. A proposal's `status` is what the speaker was told; `decision` is the organisers' unsent choice | `SpeakerCall`, `SpeakerProposal` |
+| **Speaker portal** | A speaker's private page, reached by a link or **Account → Speaking** | `EventSpeaker.portalTokenHash`, `lib/core/speakerPortalPublic.ts` |
+| **Share kit** | A speaker's or sponsor's ready-made image, post text and tracked link | `lib/shareKits.ts` |
+| **Calendar feed** | A subscribable `.ics` address: organisation, programme or the private personal feed | `lib/calendarFeeds.ts`, `PersonalCalendarFeed` |
+| **Follower** | An address that confirmed it wants an organisation's new-event announcements | `OrganisationFollower` |
 | **Short link** | A seven-character code with at least one uppercase letter that redirects to a published, released event or a published event group. Events and groups share one namespace | `Event.shortCode`, `EventGroup.shortCode`, `lib/shortLinkResolve.ts` |
 | **Embed** | The framable public event view at `/embed/...`, allowed only for `ALLOWED_EMBED_ORIGINS` | `app/embed/` |
 
@@ -49,6 +58,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Solo policy** | `TEAMS_ONLY`, `SOLO_ALLOWED`, `SOLO_WITH_MATCHING` | `SoloPolicy` |
 | **Seeker** | A solo registrant listed as *looking for a team* | `TeamSeekerProfile` |
 | **Crew** | The organising team. Their confirmed tickets (`isCrew`) never count against capacity or receive attendance checks | `RSVP.isCrew`, `EventCrewMember` |
+| **Speaker ticket** | A confirmed ticket for a programme speaker (`RSVP.speakerId`, key `speaker:<id>`). Like crew, it never takes a guest place, and the guest flows refuse to cancel or edit it | `lib/core/speakerTickets.ts`, `takesCapacity` |
 | **Attendance confirmation** | The organiser-sent "Are you still coming?" question, answered at `/attend/:token`. Never sent automatically | `AttendanceCheck`, `AttendanceResponse` |
 | **Undo snapshot** | A short-lived server-side copy that lets an organiser undo an RSVP deletion | `RsvpDeletionUndo` |
 
@@ -59,6 +69,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Check-in token** | The opaque per-RSVP token in the ticket QR. A bearer capability | `RSVP.checkInToken` |
 | **Check-in projection** | The single commit path for a check-in. It also publishes the live update | `commitCheckInProjection` in `lib/checkInMutations.ts` |
 | **Check-in list** | A custom list beyond entry (swag, meals, workshops), each with its own records and history | `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
+| **Session list / room mode** | A check-in list that follows one programme session (`CheckInList.sessionId`); room mode sends each scan to the session running in a room now, chosen on the server | `lib/core/sessionCheckIn.ts` |
 | **Station** | A PIN-locked door check-in page for volunteers. It has no opening hours: it works whenever the organiser has set a PIN, and switches itself off 7 days after the event ends. One PIN entry unlocks a device for 24 hours, and a new PIN locks every device | `Event.checkInStationPinHash`, `lib/checkInStation.ts` |
 | **Offline check-in** | Desk check-in that keeps working without a connection and syncs later | `lib/offline-checkin.client.ts` |
 | **Tear** | The live-ticket animation: the stub tears away when the attendee is checked in, driven by the SSE stream | `components/ticket/LiveTicket.tsx`, `/api/ticket/:token/events` |

@@ -70,7 +70,7 @@ sequenceDiagram
 **Which message goes next.** `dueMessages` orders due `PENDING` rows like this:
 
 1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`, `email-change-verification`, `account-deletion-scheduled`, `guest-data-link`). A burst of sign-up confirmations never delays someone signing in.
-2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices and `feedback-certificate` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
+2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices, `feedback-certificate` links and `follower-confirm` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`, `follower-new-event`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
 3. **Rows are ordered by turn, then tier, then the organisation served least recently** (`DeliveryTurn`, queue `email`), then age. So every organisation's first message goes before anyone's second, and within one turn a transactional message from a recently served organisation still goes before a bulk message from one served less recently. Least-recently-served decides only between messages of the same turn and tier, which is how every organisation is still reached within a few batches when there are more than one batch holds.
 
 One organisation's backlog, such as a flood of anonymous sign-ups to one public event or a large broadcast, therefore only delays that organisation's own mail.
@@ -80,11 +80,11 @@ One organisation's backlog, such as a flood of anonymous sign-ups to one public 
 **Inside a batch:**
 
 1. Return stale claims (`PROCESSING` with `lockedAt` older than 15 minutes) to `PENDING`.
-2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) or `OUTBOX_KINDS_ADDED_AFTER_1_1` (the 2027 roadmap's kinds) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
+2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) or `OUTBOX_KINDS_ADDED_AFTER_1_1` (the 2027 roadmap kinds, such as `follower-confirm`, `follower-new-event`, the `proposal-*` kinds and the speaker portal kinds) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
 3. Claim each row with `updateMany({ where: { id, status: PENDING }, data: { status: PROCESSING, lockedAt, attempts: +1 } })`. If the count is not 1, another worker has it, and no allowance is used.
 4. **Then** take one send from the minute's allowance. If it is spent, hand the message back unchanged (same `attempts`) and end the batch. Record the organisation's turn in `DeliveryTurn` (not for account kinds).
 5. Dispatch on `kind`. Most kinds re-read current state and drop the message if it no longer applies: an RSVP whose status changed, a recipient who is no longer one of the registration's addresses (an organiser corrected it), a team whose management token was regenerated, or an attendance link that was rotated.
-6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, and `rsvp-status` with a ticket token) are **deleted**. Others become `SENT`.
+6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, `follower-confirm`, `speaker-portal-invite`, `rsvp-status` with a ticket token, and `proposal-received` or `proposal-accepted` when they carry a private proposal link) are **deleted**. Others become `SENT`.
 7. On failure:
    - An SMTP failure that certainly happened **before the message** (login, never connected, greeting or hello refused, setup timeouts; `isSmtpErrorBeforeMessage`) returns the message to the queue without using a retry, raises one "Email delivery paused" alert, and ends the pass.
    - Any other failure uses a retry: after `2^attempts` minutes, capped at 60 minutes (8 minutes for `password-reset` and `email-verification`, whose links expire after an hour). A connection reset, timeout or 421 while the message was being sent also ends the pass. So a message that itself breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit.
@@ -120,6 +120,7 @@ Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 | `MobileRefreshTokenHistory` | Its session is revoked or past its refresh expiry, or the row was rotated away more than 60 days ago (the refresh-token lifetime) |
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
+| `OrganisationFollower` | Unconfirmed follow requests whose confirmation link has expired (`confirmedAt` null, `confirmExpiresAt < now`) |
 
 After it, `purgeExpiredBounceRecords` (its own transaction; a failure is logged and never fails the pass) deletes the bounce records that no longer do anything ([Bounces and complaints](/features/email-bounces)):
 

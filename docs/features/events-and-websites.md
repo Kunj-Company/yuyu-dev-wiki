@@ -83,14 +83,14 @@ Creating events, series, clones and cover images requires a verified email (`isU
 
 ### Event website
 
-`EventPage` (one per event) holds the release flag, tagline, logo, accent colour and about HTML. Content lives in separate models, each scoped by `eventId`:
+`EventPage` (one per event) holds the release flag, tagline, logo, accent colour and about HTML, plus the switches for [personal agendas](/features/personal-agenda) (`agendaEnabled`), [share kits](/features/share-kits) (`shareKitsEnabled`, `shareKitBackground`) and the [speaker portal](/features/speaker-portal) (`speakerEditsLive`, `speakerTickets`). Content lives in separate models, each scoped by `eventId`:
 
 | Content | Models |
 | --- | --- |
 | Sections and their order | `EventPageSection` (`EventPageSectionType`: `HERO`, `ABOUT`, `HIGHLIGHTS`, `SCHEDULE`, `SPEAKERS`, `SPONSORS`, `VENUE`, `FAQ`, `RESOURCES`, `CREW`) |
 | Highlights, FAQs, resources | `EventHighlight`, `EventFaq`, `EventResource` |
 | Venue | `EventVenue`, `EventVenueRoom` |
-| Programme | `EventScheduleTrack`, `EventSession`, `EventSessionSpeaker`, `EventSpeaker` |
+| Programme | `EventScheduleTrack`, `EventSession`, `EventSessionSpeaker`, `EventSpeaker`; speaker portal additions `EventSpeakerRevision`, `EventSpeakerQuestion`, `EventSpeakerAnswer` and speaker slides on `EventResource` |
 | Sponsors | `EventSponsor` (`SponsorTier`) |
 
 Content items carry `ContentVisibility`; only published items render publicly. Website actions resolve the caller with `EDIT_DETAILS` (page settings, highlights, speakers, sponsors, resources, FAQs, venue) or `PUBLISH_AND_SCHEDULE` (tracks and sessions) through the event collaborator rules, then call `revalidateEventWebsitePaths`. Uploaded images (logos, speaker photos, sponsor logos, covers) must be this organisation's uploads in the right category (`isOrganisationUploadUrl(url, orgId, "event-covers" | "event-page-logos" | ...)`), and a replaced or removed image is deleted after the save (`releaseUploads`); see [Storage and media](/features/storage-and-media).
@@ -102,6 +102,8 @@ When the page renders, speaker, sponsor, resource, crew and venue links are chec
 ### Programme and live delays
 
 Planned session times are never rewritten. `setEventSessionDelayForUser` stores `EventSession.delayMinutes` (0 to 1440), audited as `EVENT_SESSION_DELAY_SET`. A session's delay is how late it runs (it overran). `effectiveEventProgram` sorts sessions and carries that lateness to later sessions **in the same track only**, and only as far as it reaches: a session starts at the later of its planned start and the previous session's effective end (`carriedLateness`), so a break, or the night between two days, absorbs a delay. Sessions without a track share a `"legacy-default-track"` bucket. `conflictingTrackSessionIds` reports same-track overlaps, which the dashboard shows as warnings rather than refusing.
+
+Live times feed every programme feature: the [Now and next screen](/features/now-and-next), [personal agendas](/features/personal-agenda) and their clash marks, room mode in [session check-in](/features/session-check-in), and the [programme calendar feed](/features/calendar-feeds). A track is the room, stage or stream in all of them. Talks can come from a [call for speakers](/features/call-for-speakers), and each speaker can have a [speaker portal](/features/speaker-portal).
 
 ### Recurring series
 
@@ -133,7 +135,9 @@ An event group puts several one-off events (the days and workshops of a conferen
 
 **Page visits.** The live event page and its `/schedule` page render `PageVisitBeacon` when the event is published with a released website and the viewer is not previewing (organisers who can edit the event preview it, so they are not counted). The beacon posts one cookieless view to `POST /api/visits`; see [Analytics](/features/analytics#page-visits).
 
-`/discover`, `/search` and `GET /api/search` list only events that pass `isDiscoverableEvent`. `shouldIndexPublicEvent` uses the same rule for crawler indexing.
+`/discover`, `/search` and `GET /api/search` list only events that pass `isDiscoverableEvent`. `shouldIndexPublicEvent` uses the same rule for crawler indexing, and for the schema.org JSON-LD on event, session, group, series-date and organisation pages ([Structured data](/features/structured-data)).
+
+**Calendars and following.** Public events and programmes have `.ics` feeds and an **Add to calendar** menu ([Calendar feeds](/features/calendar-feeds)); organisation and event pages carry a **Follow** button ([Follow an organisation](/features/followers)).
 
 ### Event dashboard
 

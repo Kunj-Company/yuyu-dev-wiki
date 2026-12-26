@@ -62,6 +62,12 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `event-broadcast` | Organiser broadcast, one row per recipient | | bulk |
 | `results-published` | Hackathon results (opt-in per event) | | bulk |
 | `attendance-check` | "Are you still coming?" | yes | bulk |
+| `follower-confirm` | A follow request from someone not signed in, or with an unverified address ([Follow an organisation](/features/followers)) | yes | guest sign-up |
+| `follower-new-event` | An organiser's **Tell your followers**, one row per follower; dropped at delivery if the event no longer qualifies or the person stopped following | | bulk |
+| `proposal-received` | A call-for-speakers proposal ([Call for speakers](/features/call-for-speakers)) | when sent without signing in (manage link) | transactional |
+| `proposal-accepted`, `proposal-waitlisted`, `proposal-rejected` | **Send decisions** on the proposal list | the acceptance, when it carries a response link | transactional |
+| `speaker-portal-invite` | **Invite to portal** or **Send new link** ([Speaker portal](/features/speaker-portal)) | yes | transactional |
+| `speaker-share-kit` | **Email share kit** to a speaker | | transactional |
 
 - **Every kind has a category** in `OUTBOX_KIND_CATEGORIES` (`lib/email/categories.ts`), and a unit test fails when one is missing. The table above lists the core and privacy kinds; the category map is the complete list. `event_messages` and `org_announcements` kinds carry `List-Unsubscribe` headers and a footer link, and are dropped at delivery for opted-out or suppressed addresses ([Email preferences](/features/email-preferences), [Bounces and complaints](/features/email-bounces)).
 - **Capability-bearing rows** (`containsCapability`) carry a token or link that grants access. They are deleted after delivery or terminal failure instead of being kept as `SENT` or `FAILED`. The `feedback-certificate` payload holds ids only, and the signed claim link is created when the message is sent, so no capability waits in the queue.
