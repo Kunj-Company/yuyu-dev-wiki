@@ -59,13 +59,13 @@ Anything else starting with <code v-pre>{{</code> is an error, and so is a value
 2. CSS is cleaned by linear scanners: declarations that could run code, bind behaviour or load from anything but absolute `https`/`http` are dropped. In `<style>` blocks only plain rules, `@media` and `@supports` stay; `@import`, `@font-face` and rules that select on `href` or `src` are dropped, because an attribute selector with a background image could reveal a private link.
 3. `sanitize-html` keeps the email-safe allowlist (`allowlist.ts`). Scripts, forms, frames, SVG, event handlers, external stylesheets, comments (including Outlook conditional comments), relative or protocol-relative links and `data:` images are removed, and each kind of removal is shown in the editor as "Cleaned up when saved".
 4. The cleaned source is parsed, and **every value's placement is checked with both branches of every condition expanded**, against the type table above. Condition tags must sit between tags in text, never inside a tag, attribute, `<style>` or `<title>`, so leaving out a branch at send time cannot produce markup that was never checked. Conditions nest at most 20 deep; at most 25 errors are reported.
-5. The kind's required value must be present, and the layout must contain <code v-pre>{{content}}</code>.
+5. The kind's required value must be **shown**, and the layout must show <code v-pre>{{content}}</code>. A required value counts only where it is inserted as visible text or as a whole link destination (`href`), on a path that renders whenever the value is set: outside any condition, inside a condition on that same value (<code v-pre>{{#if ticketUrl}}…{{/if}}</code>, or the <code v-pre>{{else}}</code> of <code v-pre>{{#unless ticketUrl}}</code>), or in both branches of a condition on another value (`shownWheneverSet` in `engine.ts`). Only testing it (<code v-pre>{{#if ticketUrl}}</code> with no insert), inserting it only in the <code v-pre>{{else}}</code> of its own condition, only under a condition on another value, or only in the `<title>` is an error whose message names the value and says it must be shown, not only tested (`requiredValueMessage` in `sanitize.ts`). The same rule covers required blocks (`shifts`, `shift`) and the layout's <code v-pre>{{content}}</code>.
 
 Errors stop a save. Warnings (missing alt text, a complete document that skips the layout, a missing <code v-pre>{{unsubscribeUrl}}</code>) and cleaned notes do not.
 
 ### Rendering and delivery
 
-`composeTemplatedEmail` renders the content (the organisation's template or the kind's **Standard** preset, which keeps Yuyu's wording) with the recipient's values, renders the subject as one line of plain text, and places a fragment where the layout (the organisation's, or the Standard layout with the instance header and footer) has <code v-pre>{{content}}</code>; a complete document (`<html>` or `<body>`) is sent as it is. The plain-text part is made from the content. Organisation values (`organisation`, `organisationUrl`, `platformName`, `accentColor`, `accentTextColor`) always win over a kind's. As a last layer, `verifyRenderedEmail` sanitises the finished email again and looks for each private link (also lower-cased, percent-decoded and by its last path segment) anywhere but a whole `href` or visible text; if it finds one, the built-in email is sent. Checked templates are cached per process by a digest of their source.
+`composeTemplatedEmail` renders the content (the organisation's template or the kind's **Standard** preset, which keeps Yuyu's wording) with the recipient's values, renders the subject as one line of plain text, and places a fragment where the layout (the organisation's, or the Standard layout with the instance header and footer) has <code v-pre>{{content}}</code>; a complete document (`<html>` or `<body>`) is sent as it is. The plain-text part is made from the content. Organisation values (`organisation`, `organisationUrl`, `platformName`, `accentColor`, `accentTextColor`) always win over a kind's. As a last layer, `verifyRenderedEmail` sanitises the finished email again and looks for each private link (also lower-cased, percent-decoded and by its last path segment) anywhere but a whole `href` or visible text; if it finds one, the built-in email is sent. Delivery also confirms that each required value really appears in the rendered content and that the content appears in the rendered layout: a link that is not a valid `http(s)` address renders as nothing, so that email falls back to the built-in one. Checked templates are cached per process by a digest of their source.
 
 At delivery the outbox passes `OutboxMessage.organisationId` to the sender, which calls `organisationEmail()`. It reads only that organisation's layout and kind rows in one indexed query and returns null, so the sender keeps its built-in HTML, when there is no template, a template no longer passes, a required value is empty, or anything fails. It never throws and never logs template content or values.
 
@@ -75,7 +75,7 @@ The opt-out kinds (`optOut: true` in the catalogue: `event-invite`, `attendance-
 
 ### The editor
 
-`/dashboard/:orgSlug/settings/email-templates` lists the layout and every kind; `…/email-templates/:kind` is the editor: presets, `.html` upload (300 KB) and download, a value inserter, the layout's brand colour, a live preview rendered by the server (sandboxed `srcdoc` iframe at desktop and phone widths, plus the plain-text part), errors with line links, **Send test to me** and reset. The list marks a kind **Draft to review** when an AI assistant connected through MCP has saved a draft (`OrganisationEmailTemplateDraft`); the editor's **Review draft** loads it without saving, and only a normal save by a member puts it in use. Delivery never reads drafts.
+`/dashboard/:orgSlug/settings/email-templates` lists the layout and every kind. A saved template that no longer passes the check (for example one saved before the required-value rule above) is marked **Needs attention** with a note that Yuyu's own email, or for the layout Yuyu's design, is used until it is fixed; `needsAttention` in `management.ts` uses the same `prepareTemplate` decision as delivery, and opening the template shows the error. `…/email-templates/:kind` is the editor: presets, `.html` upload (300 KB) and download, a value inserter, the layout's brand colour, a live preview rendered by the server (sandboxed `srcdoc` iframe at desktop and phone widths, plus the plain-text part), errors with line links, **Send test to me** and reset. The list marks a kind **Draft to review** when an AI assistant connected through MCP has saved a draft (`OrganisationEmailTemplateDraft`); the editor's **Review draft** loads it without saving, and only a normal save by a member puts it in use. Delivery never reads drafts.
 
 ### Access, limits and audit
 
@@ -97,6 +97,7 @@ The opt-out kinds (`optOut: true` in the catalogue: `event-invite`, `attendance-
 
 - **A private link is only ever a whole `href` or visible text.** Checked on the template with both branches expanded, and again on the finished email.
 - **Any failure sends the built-in email**, never a broken or partial one. `organisationEmail()` never throws.
+- **A required value is shown, not only tested**, on every path that renders while it is set; checked on save and before every send, and confirmed in the rendered email.
 - **Never log template content or recipient values**, and audit kind and size only.
 - **Organisation values win over kind values**, so a kind cannot spoof the organisation's name or colour.
 - **Delivery never reads drafts.**
@@ -111,11 +112,11 @@ The opt-out kinds (`optOut: true` in the catalogue: `event-invite`, `attendance-
 
 | File | Covers |
 | --- | --- |
-| `tests/unit/email-templates.test.ts` | The language, sanitising, placement checks, rendering and the last check of a finished email |
+| `tests/unit/email-templates.test.ts` | The language, sanitising, placement checks (including required values that are only tested or only shown on some paths), rendering and the last check of a finished email |
 | `tests/unit/email-template-senders.test.ts` | Senders using an organisation's template, and falling back to the built-in email |
 | `tests/unit/agent-email-template-guide.test.ts` | Generated tables match the code; every worked example passes or fails as the guide says |
 | `tests/unit/email-unsubscribe-templates.test.ts` | <code v-pre>{{unsubscribeUrl}}</code> placement, warnings and the footer fallback |
-| `tests/integration/email-templates.db.test.ts` | Saving, permissions, tenant isolation, audit |
+| `tests/integration/email-templates.db.test.ts` | Saving, permissions, tenant isolation, audit, and a template saved under the old required-value rule falling back to the built-in email at send |
 | `tests/e2e/email-templates.spec.ts` | The editor in a browser |
 
 ```bash
