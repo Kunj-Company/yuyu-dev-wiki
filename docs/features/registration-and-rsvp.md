@@ -12,7 +12,7 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 | `lib/eventPlaces.ts` | `promoteWaitlistedTx` (automatic promotion, one family at a time), `notifyFamilyStatusTx`, the online share of "registration and walk-in" events |
 | `lib/childRegistration.ts`, `lib/familyUnits.ts` | Registering children: child keys, name and place checks, the form's text; families as one unit (`familyMembersTx`, `dependentChildrenTx`, `waitingFamiliesTx`) |
 | `lib/phone.ts`, `lib/phoneCountries.ts`, `lib/phoneInput.ts` | Phone validation shared by the browser and every core, the country list and the input helpers |
-| `lib/teamUnits.ts` | `takesCapacity`, `countConfirmedForCapacity`, `countConfirmedUnits`, `promoteOldestWaitlistedUnit` |
+| `lib/teamUnits.ts` | `takesCapacity` (defined in `lib/registrationKinds.ts`), `countConfirmedForCapacity`, `countConfirmedUnits`, `promoteOldestWaitlistedUnit` |
 | `lib/transactionBusy.ts` | `CAPACITY_TRANSACTION_OPTIONS`, `REGISTRATION_BUSY_MESSAGE` |
 | `lib/core/rsvpLifecycle.ts` | `approveRsvpForUser`, `rejectRsvpForUser`, `promoteFromWaitlistForUser`, `reacceptRsvpForUser` |
 | `lib/core/rsvpAdmin.ts` | `addManualRsvpForUser`, `updateRsvpRegistrationForUser`, `deleteRsvpForUser`, `restoreRsvpForUser` |
@@ -122,7 +122,7 @@ A `REJECTED` registration can only be removed by an organiser; its holder can no
 2. Re-read capacity, privacy, status, end time, cutoffs, team settings, `eventGroupId` and `page.isPublished` **under the lock**. A grouped event throws `RegistrationRuleError` with code `PASS_REQUIRED`, naming the group page only once the group is published.
 3. Unless `enforceOpen === false` (organiser manual add only), throw `RsvpTargetClosedError` when the event is not `PUBLISHED`, the page is not released, the event has ended or `isRegistrationClosed` is true.
 4. `findPersonRegistrationTx` for the person, and whether anyone is waiting (`waitlistWaiting`).
-5. Count: individual events count `CONFIRMED` RSVPs with `...takesCapacity` (crew excluded); `TEAM` events use `countConfirmedUnits`.
+5. Count: individual events count `CONFIRMED` RSVPs with `...takesCapacity` (crew, sponsor staff passes and [speaker tickets](/features/speaker-portal#speaker-tickets) excluded); `TEAM` events use `countConfirmedUnits`.
 6. `decideRsvpStatus`. A duplicate is refused or answered as new here, after the status is known, so the guest answer matches what a new registration would get. Otherwise create the RSVP, enqueue `rsvp-confirmation` through the outbox, and run `afterCreate` (answers, user name) in the same transaction.
 7. After commit, `emitWebhookEvent({ type: "registration.created" })`, only when a row was created.
 
@@ -252,7 +252,7 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 - **Public answers are named fields only.** Return through `publicRsvpResult`: no totals, and no ticket or team id for a signed-out guest. A new, registered and account address must get the same answer.
 - **Newcomers never jump the waitlist.** Pass `waitlistWaiting` to `decideRsvpStatus` in every new sign-up path on a limited event.
 - **Declined stays declined.** Holders can't cancel a `REJECTED` registration; only organisers remove it.
-- **Crew never count against capacity.** Spread `takesCapacity` (`{ isCrew: false }`) into every count compared with `Event.capacity`, or use `countConfirmedForCapacity`.
+- **Crew, staff passes and speaker tickets never count against capacity.** Spread `takesCapacity` (`{ isCrew: false, sponsorId: null, speakerId: null }`) into every count compared with `Event.capacity`, or use `countConfirmedForCapacity`.
 - **Team events count units.** Use `countConfirmedForCapacity(tx, eventId, registrationMode)`, not a raw RSVP count.
 - **Status flips are conditional.** Always `updateMany` with the expected previous status; treat zero rows as "changed by someone else".
 - **Registration needs the publication switch.** Under the lock: `PUBLISHED`, released page, not ended, cutoff not passed, not grouped. Only the organiser manual add passes `enforceOpen: false`, and it still refuses grouped events.

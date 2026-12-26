@@ -191,6 +191,15 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
 | Registration dialog after the last place | | `registration-dialog` | `redesign-journeys` (tightened) |
 | Guest answer filter, Zod in the browser | | `saved-views`, `zod-browser-jitless` | `guest-answer-filter` |
+| Structured data (2027 roadmap) | `structured-data` | `structured-data` | `event-structured-data` |
+| Calendar feeds | `calendar-feeds`, `calendar-feed-recovery` | `calendar-feeds`, `proxy-calendar-feeds`, `ticket-calendar-route` | `calendar-feeds` |
+| Followers | `organisation-followers` | `followers`, `email-unsubscribe-route` | `org-followers` |
+| Share kits | `share-kits` | `share-kits`, `share-kit-routes` | `share-kits` |
+| Personal agenda | `agenda` | `agenda`, `agenda-rate-limit` | `personal-agenda` |
+| Session check-in | `session-check-in`, `check-in-lists`, `check-in-lists-mobile` | `session-check-in`, `mobile-check-in-lists-dto` | `session-check-in` |
+| Now and next screen | `now-screen` | `now-screen`, `kiosk-path` | `now-screen` |
+| Call for speakers | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` |
+| Speaker portal | `speaker-portal` | `speaker-portal`, `speaker-portal-actions`, `speaker-portal-routes` | `speaker-portal` |
 
 The organisation analytics tab timing is measured by `tests/perf/org-analytics.perf.ts` against a seeded `PERF_DATABASE_URL` (see "Organisation analytics" in `docs/PERFORMANCE.md`); like the other perf files it is not part of the unit or integration suites.
 

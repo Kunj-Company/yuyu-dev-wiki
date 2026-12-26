@@ -38,7 +38,7 @@
 
 ## Contract versions
 
-`info.version` in `docs/mobile-api.openapi.yaml` is **1.6.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.6.0 server. The history is at the top of the OpenAPI file:
+`info.version` in `docs/mobile-api.openapi.yaml` is **1.10.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a newer server. The history is at the top of the OpenAPI file:
 
 | Version | Adds | What a client should do |
 | --- | --- | --- |
@@ -49,6 +49,8 @@
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the raw value, lowercase hex) on offline roster rows. The raw `ticketToken` and `passScanCode` there are deprecated | Hash each parsed scan and match the hashes. Store only the hashes. The raw fields are removed after the Android release that matches hashes |
 | 1.5.0 | An optional `Idempotency-Key` request header on `POST …/broadcasts` | Send a new key per message, and the same key when retrying it |
 | 1.6.0 | An optional `deviceToken` (`ykd_…`) on every `Session`, and an optional `X-Yuyu-Device-Token` request header on `POST /auth/login` | Store the token per account and send it on password sign-in. See [Known-device token](#known-device-token-1-6-0) |
+| 1.8.0 | The personal agenda: `GET /me/registrations/:rsvpId/agenda`, and `PUT`/`DELETE` `/me/registrations/:rsvpId/agenda/:sessionId` ([Personal agenda](/features/personal-agenda)) | Offer stars on the programme when the agenda answers `open: true`. New paths only |
+| 1.9.0 | Check-in lists and room mode: `GET …/check-in/lists`, `POST …/check-in/lists/:listId` with `/undo`, `/lookup` and `/guests`, `POST …/check-in/rooms/:trackId`, and the error code `NO_SESSION` ([Session check-in](/features/session-check-in)) | Offer lists and rooms at the desk. Show `NO_SESSION`'s message, which names the next session |
 
 Event groups also added, without a version entry of their own, the error codes `PASS_REQUIRED` and `NOT_REGISTERED`, an optional `passScanCode` on roster rows and an optional roster flag `isGrouped`. Clients must ignore fields they do not know and fall back to the HTTP status for unknown codes.
 
@@ -146,7 +148,13 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `PATCH` | `/me` | Auth | Update the display name |
 | `GET` | `/me/registrations` | Auth | Upcoming, past and certificates (first 50 of each) |
 | `GET` | `/me/registrations/:rsvpId/team` | Auth | The caller's team for one of their own RSVPs |
+| `GET` | `/me/following` | Auth | Organisations the caller follows (`slug`, `name`, `logoUrl`, `followingSince`): follows tied to the account and those made with its verified address ([Follow an organisation](/features/followers)) |
+| `PUT`, `DELETE` | `/me/following/:orgSlug` | Auth | Follow (`following`, or `confirmation_sent` for an unverified account) and unfollow. Idempotent, `NOT_FOUND` for an unknown organisation, `follow` rate limit shared with the website |
+| `GET` | `/me/registrations/:rsvpId/agenda` | Auth | The caller's agenda for one of their own registrations: `{ open, sessions }`, each session with `clashesWith` (1.8.0) |
+| `PUT`, `DELETE` | `/me/registrations/:rsvpId/agenda/:sessionId` | Auth | Star or unstar a published session; answers the updated agenda. Starring on a closed agenda is `CONFLICT`; unstarring always works. `agenda` rate limit (1.8.0) |
 | `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family |
+
+`GET /me` lists only the grants the app can act on: the web-only grants (`REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, among others) are left out of `collaborations`, and a grant made only of them opens no organiser route (`lib/mobile/permissions.ts`).
 
 ### Public
 
@@ -180,6 +188,11 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `…/check-in/stats` | `checkIn` | Confirmed, checked in, ten most recent |
 | `GET` | `…/check-in/roster` | `CHECK_IN` (core) | Offline roster with `ticketTokenHash` and `passScanCodeHash` (1.4.0), plus the deprecated raw `ticketToken` and `passScanCode` |
 | `POST` | `…/check-in/sync` | `CHECK_IN` (core) | Upload 1 to 500 offline check-ins. Each item that needs a write is charged to the caller's `checkinSync` allowance (300 a minute), and items over it come back in `failed` to retry later |
+| `GET` | `…/check-in/lists` | `checkIn` (core) | Open check-in lists (organisers' own, then session lists by live start) with collected and eligible counts, and each room's current and next session (1.9.0). `search` rate limit |
+| `POST` | `…/check-in/lists/:listId` | `checkIn` (core) | Check a guest in to one list by `rawInput` or `rsvpId`, with the web list desk's rules (entry first, waitlist `NEEDS_FORCE`, archived lists `CONFLICT`). A repeat answers `alreadyCheckedIn: true` (1.9.0) |
+| `POST` | `…/check-in/lists/:listId/undo` | `checkIn` (core) | Undo a list check-in (1.9.0) |
+| `GET` | `…/check-in/lists/:listId/lookup?q=`, `…/check-in/lists/:listId/guests?filter=&q=&cursor=` | `checkIn` (core) | Search (up to 12 rows) and the paged list roster, 100 a page (1.9.0) |
+| `POST` | `…/check-in/rooms/:trackId` | `checkIn` (core) | Room mode: the server picks the session open in that room now from its own clock and the live programme. Nothing open is `NO_SESSION` (1.9.0) |
 | `GET` | `…/broadcasts/meta` | `sendEmails` | Templates, designs, placeholders, last 20 sends |
 | `POST` | `…/broadcasts/count`, `/preview`, `/test` | Admin (core) | Audience count, rendered preview, test to own inbox |
 | `POST` | `…/broadcasts` | Admin (core) | Queue a broadcast, returns `201`. Optional `Idempotency-Key` header (1.5.0) |
@@ -319,6 +332,7 @@ From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:
 | `CAPACITY_FULL` | 409 | No free unit |
 | `JUDGING_CLOSED` | 409 | Judging not `OPEN` |
 | `INCOMPLETE_SCORES` | 409 | Review submitted before every criterion is scored |
+| `NO_SESSION` | 409 | Room-mode check-in with no session open in the room; the message names the next session (1.9.0) |
 | `RATE_LIMITED` | 429 | With `Retry-After`: 60 by default, or the actual wait (a second-factor lockout, a registration limit) |
 | `INTERNAL_ERROR` | 500 | Unexpected exception, logged by category only |
 

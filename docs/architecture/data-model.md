@@ -29,7 +29,9 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models)
 | Event groups and passes | `EventGroup`, `EventGroupField`, `PassBooking`, `Pass`, `PassAnswer` |
 | Teams and crew | `Team`, `TeamSeekerProfile`, `TeamJoinRequest`, `EventCrewMember`, `EventCrewJoinLink` |
 | Hackathon judging | `Submission`, `SubmissionLink`, `JudgingCriterion`, `JudgeAssignment`, `JudgeScore`, `JudgeReview`, `EventAward`, `EventAwardWinner` |
-| Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
+| Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList` (also session lists, `sessionId`), `CheckInListRecord`, `CheckInListEvent` |
+| Programme and speakers | `AgendaItem` (personal agenda stars), `EventNowScreen` ("Now and next" notice and display link), `SpeakerCall`, `SpeakerCallFormat`, `SpeakerCallField`, `SpeakerProposal`, `ProposalSpeaker`, `ProposalAnswer`, `ProposalReview` (call for speakers), `EventSpeakerRevision`, `EventSpeakerQuestion`, `EventSpeakerAnswer` (speaker portal). See [Call for speakers](/features/call-for-speakers) and [Speaker portal](/features/speaker-portal) |
+| Audience | `OrganisationFollower` ([Follow an organisation](/features/followers)), `PersonalCalendarFeed` ([Calendar feeds](/features/calendar-feeds)) |
 | Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn` |
 | Feedback | `EventFeedbackForm`, `EventFeedbackField`, `EventFeedbackResponse`, `EventFeedbackAnswer` |
 | Webhooks | `WebhookEndpoint`, `WebhookDelivery` |
@@ -67,7 +69,7 @@ How to read it:
 
 - **`Organisation` is the tenant.** `Event`, `EventSeries`, `EventGroup`, `Asset`, `ApiClient`, `WebhookEndpoint`, `SavedView` and `AuditEvent` carry `organisationId` (nullable on `Asset` and `AuditEvent`). Everything else reaches the tenant through one of those. `OutboxMessage.organisationId` (nullable, no foreign key) only decides whose turn an email takes in the queue ([Background jobs](/architecture/background-jobs)).
 - **`Membership`** is unique on `(userId, organisationId)`, with role `OWNER | ADMIN | MEMBER`.
-- **`EventCollaborator`** targets exactly one event or one series, with `permissions EventPermission[]` (`EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`).
+- **`EventCollaborator`** targets exactly one event or one series, with `permissions EventPermission[]` (`EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`).
 - **`RSVP`** belongs to exactly one target, either `eventId` (a standalone event) or `eventInstanceId` (one occurrence of a series). It is either a user's (`userId`) or a guest's (`guestEmail`, `guestName`). `attendeeKey` (`user:<id>`, `guest:<normalised email>`, `pass:<passId>` for a pass registration, or `child:<parentRsvpId>:<n>` for a child a parent registered) is the dedupe key. A child's row points at the parent's with `guardianRsvpId` (`ON DELETE SET NULL`) and keeps a snapshot of the parent's name and email and the consent record (`guardianName`, `guardianEmail`, `guardianConsentAt`, `guardianConsentVersion`). `checkInToken` is the ticket bearer value. `checkedInAt` is the current check-in projection, and `CheckInEvent` is its immutable history. `isWalkIn` marks a registration created at the door, and `guestSelfSignUp` marks a guest's own public sign-up (used to spread its confirmation email).
 - **Event groups** put one-off events together (`Event.eventGroupId`, with `Event.groupRole` `MAIN_ENTRY` or `ACTIVITY`). A `PassBooking` is one registration on the group page, keyed by the contact's email per group, with a hashed manage token. Each person in it has a `Pass` (`scanCode` and `viewToken`, both unique), and each chosen event is an ordinary `RSVP` with `passId` set, unique per `(eventId, passId)`. `PassAnswer` holds answers to the group's questions (`EventGroupField`, asked per booking or per person). A child's pass has `isChild` and an optional `age`. `allowChildren` and `maxChildrenPerRegistration` live on both `Event` and `EventGroup`, and `EventGroup.shortCode` (unique) is a group's short link, in the same namespace as `Event.shortCode`. Server docs: [EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/EVENT_GROUPS.md).
 - **Per-day check-in.** On events with `Event.dailyCheckIn`, each operating day (starting at `checkInDayStartMinute` in the event's time zone, 04:00 by default) has its own `RsvpDayCheckIn` row, unique per `(rsvpId, day)`. `CheckInEvent.day` and `CheckInList.eventDay` record the day. `RSVP.checkedInAt` stays the earliest remaining day. Server docs: [DAILY_CHECK_IN.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/DAILY_CHECK_IN.md).
@@ -90,6 +92,12 @@ How to read it:
 | `EventGroupRole` | `MAIN_ENTRY`, `ACTIVITY` |
 | `GroupQuestionScope` | `BOOKING`, `PERSON` |
 | `EventEntryMode` | `REGISTRATION_ONLY`, `WALK_IN`, `BOTH` |
+| `SpeakerCallStatus` | `DRAFT`, `OPEN`, `CLOSED` |
+| `SpeakerProposalStatus` | `DRAFT` (unused), `SUBMITTED`, `WITHDRAWN`, `ACCEPTED`, `WAITLISTED`, `REJECTED`, `CONFIRMED`, `DECLINED` |
+| `ProposalLevel` | `BEGINNER`, `INTERMEDIATE`, `ADVANCED`, `ALL_LEVELS` |
+| `ProposalRecommendation` | `ACCEPT`, `MAYBE`, `REJECT` |
+| `ProposalDecision` | `ACCEPTED`, `WAITLISTED`, `REJECTED` (the organisers' unsent decision) |
+| `SpeakerRevisionStatus` | `PENDING`, `APPROVED`, `REJECTED` |
 
 ### Database-level invariants
 
@@ -134,18 +142,38 @@ CHECK constraints (migration in brackets):
 | `EventFormDailyStat_counts_non_negative`, `EventFormFieldDailyStat_counts_non_negative` | Form counts never below zero | `20270113000200_form_analytics` |
 | `EventFormFieldDailyStat_key_shape` | `fieldKey` is a question key (`[A-Za-z0-9_]{1,64}`) or `@` and a built-in code (`@[A-Za-z]{1,24}`, such as `@email` or `@other`) | same |
 | `EventGroupFormDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_counts_non_negative`, `EventGroupFormFieldDailyStat_key_shape` | The same rules for event group forms (a group question key, `EventGroupField.key`, or `@` and a built-in code) | `20270116000000_group_form_analytics` |
+| `20270201120500_share_kits` | `EventPage.shareKitsEnabled` (default false), `EventPage.shareKitBackground` (default `ink`) |
+| `20270201141300_event_now_screen` | `EventNowScreen` (notice, display link digest), cascading from `Event` |
+| `20270204120000_calendar_feeds` | `Event.calendarSequence` (default 0), `PersonalCalendarFeed`, the `Event_calendar_sequence` trigger |
+| `20270205020000_speaker_call` | `SpeakerCallStatus`, `SpeakerProposalStatus`, `ProposalLevel`, `ProposalRecommendation` enums; `REVIEW_PROPOSALS` added to `EventPermission`; `SpeakerCall`, `SpeakerCallFormat`, `SpeakerCallField`, `SpeakerProposal`, `ProposalSpeaker`, `ProposalAnswer`, `ProposalReview` |
+| `20270206180100_organisation_followers` | `OrganisationFollower`, nullable `Event.followersNotifiedAt` and `Event.followersNotifiedCount` |
+| `20270207160000_personal_agenda`, `20270207160100_agenda_switch` | `AgendaItem` (cascades from `RSVP` and `EventSession`); `EventPage.agendaEnabled` (default false) |
+| `20270208180000_session_check_in` | `Event.sessionCheckIn`, `Event.stationSessionCheckIn` (default false), `CheckInList.sessionId` (unique, cascades from `EventSession`), `CheckInList.stationEnabled`; `venue-station` allowed as a list source; the active-name index narrowed to organisers' own lists |
+| `20270209060000_proposal_decisions` | `ProposalDecision` enum; `SpeakerProposal.decision`, `decisionSentAt`, `respondedAt`, `responseTokenHash` |
+| `20270210050000_speaker_portal` | `SpeakerRevisionStatus` enum; `MANAGE_SPEAKERS` added to `EventPermission`; `EventSpeaker.email`, `portalTokenHash`, `invitedAt`, `lastOpenedAt`; `EventSessionSpeaker.confirmedAt`; `EventResource.speakerId`, `fileName`, `fileSize`; `EventPage.speakerEditsLive` (default false), `speakerTickets` (default true); `RSVP.speakerId`; `EventSpeakerRevision`, `EventSpeakerQuestion`, `EventSpeakerAnswer` |
+| `EventPage_share_kit_background_known` | Share kit background is `ink`, `accent`, `light` or `cover` | `20270201120500_share_kits` |
+| `EventNowScreen_notice_length`, `EventNowScreen_notice_single_line`, `EventNowScreen_display_token_shape` | Notice at most 200 characters on one line; display token digest and creation time both null or both set, digest 64 hex | `20270201141300_event_now_screen` |
+| `PersonalCalendarFeed_token_hash_shape` | Feed token digest is 64 hex | `20270204120000_calendar_feeds` |
+| `SpeakerProposal_*`, `SpeakerCall_*`, `SpeakerCallFormat_*`, `ProposalReview_*` and other call checks | Every length and range the Zod schemas apply (intro 4,000, abstract 1,500, details 5,000, 1–20 proposals per person, format 1–1,440 minutes, score 1–5, comment 2,000) | `20270205020000_speaker_call` |
+| `OrganisationFollower_known_source`, `OrganisationFollower_email_key_shape`, `OrganisationFollower_token_hash_shape`, `OrganisationFollower_email_trimmed` | Source allow-list; email key 43 base64url characters; digest 64 hex; address trimmed, 3–254 characters | `20270206180100_organisation_followers` |
+| `CheckInList_station_custom_only` | Only an organiser's own list (no `sessionId`) can be enabled at the door station. The list source checks also accept `venue-station` | `20270208180000_session_check_in` |
+| `SpeakerProposal_decision_pending_only`, `SpeakerProposal_response_token_hash_shape` | A `decision` only while `SUBMITTED` or `WAITLISTED`; response digest 64 hex | `20270209060000_proposal_decisions` |
+| `EventSpeaker_email_lower`, `EventSpeaker_portal_token_hash_shape`, `EventSpeakerRevision_review_shape`, `EventResource_speaker_slides_shape`, `RSVP_speaker_ticket_shape`, `RSVP_speaker_key` | Speaker address lower case; portal digest 64 hex; a revision is reviewed exactly when not pending; speaker slides have session, key, name and a size of 1 byte to 25 MB; a speaker ticket is a confirmed one-off registration with key `speaker:<id>`, and only it uses that key | `20270210050000_speaker_portal` |
 
 Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 
 | Index | Rule | Migration |
 | --- | --- | --- |
 | `RSVP_event_attendee_unique`, `RSVP_instance_attendee_unique` | One RSVP per `attendeeKey` per event or per occurrence: the duplicate-RSVP guard | `20260819200000_release_integrity` |
-| `CheckInList_eventId_active_name_key` | List names unique per event, case-insensitive, among non-archived lists | `20261023000000_check_in_lists` |
+| `CheckInList_eventId_active_name_key` | List names unique per event, case-insensitive, among non-archived lists; since `20270208180000_session_check_in` only organisers' own lists (`sessionId IS NULL`), because session titles repeat | `20261023000000_check_in_lists` |
+| `EventSpeakerRevision_one_pending` | At most one pending profile change per speaker | `20270210050000_speaker_portal` |
 | `TeamJoinRequest_one_pending_per_team_rsvp` | At most one pending request per team and RSVP | `20261024000000_team_registration` |
 
 Prisma-declared unique keys that carry a rule: `RsvpDayCheckIn (rsvpId, day)` (one check-in per person per day), `RSVP (eventId, passId)` (one registration per pass and event), `PassBooking (eventGroupId, contactEmail)`, `EventGroup.shortCode`, `EventBroadcast (eventId, createdByUserId, idempotencyKey)` (a repeated broadcast submission is not sent twice) and `OrganisationInvite.tokenHash`.
 
 Triggers: `write_security_audit_fallback()` (`20260827020000_database_audit_fallback`, made `AFTER` row triggers in `20260827021000_fix_audit_trigger_timing`, with cascade and API-client fixes through `20260827042000_fix_api_audit_delete_cascade`) writes a PII-free `AuditEvent` with action `DB_<TABLE>_<OP>` and metadata `{"source":"database-trigger"}` for every insert, update and delete on `Organisation`, `Membership`, `Event`, `EventSeries`, `OrganisationInvite`, `EventInvite`, `SeriesInvite` and `RSVP`. `20260829180000_production_readiness_integrity` extends it to `EventCollaborator` and `EventCollaboratorInvite`. This catches changes that bypass the application, such as manual SQL. Application code still writes the descriptive audit events. The tables added since (event groups, passes, per-day check-ins, refresh-token history) have no trigger; `npm run db:verify` checks they exist.
+
+`20270204120000_calendar_feeds` adds `Event_calendar_sequence` (`BEFORE UPDATE ON "Event"`, function `bump_event_calendar_sequence`), which adds 1 to `Event.calendarSequence` when the start, end, location, online flag or status really changes, and overrides any application write to that column. Calendar feeds use it as the iCalendar `SEQUENCE`; see [Calendar feeds](/features/calendar-feeds#stable-entries).
 
 `20270113000000_rsvp_status_changes` adds a second kind of trigger, a read model rather than an audit:
 

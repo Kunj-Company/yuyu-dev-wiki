@@ -41,6 +41,14 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 | `walkInEntry.ts`, `walkInSettings.ts` | Walk-in preview and admission under the `Event` row lock; entry mode and door-station walk-in switches |
 | `groupPersonalData.ts` | Removing minors' and guardians' details and group answers after a group ends |
 | `accountProfile.ts`, `accountSecurity.ts` | Profile updates; "sign out everywhere" |
+| `calendarFeeds.ts` | The personal calendar feed link: make, replace, turn off, and revoke inside account recovery |
+| `followers.ts` | Follow, unfollow, the double opt-in request and confirmation, follower counts, announcing an event to followers once |
+| `shareKits.ts` | Share kit settings |
+| `agenda.ts` | Personal agenda stars (signed in or by ticket), imports, reads, star counts, the agenda switch |
+| `nowScreen.ts` | "Now and next" notice and display links |
+| `sessionCheckIn.ts` | Session lists (`syncSessionCheckInLists`), room mode, desk list read, door-station lists |
+| `speakerCalls.ts`, `proposalReviews.ts`, `proposalDecisions.ts` | Call for speakers: set-up and proposals; reviews; decisions, sends, the speaker's answer and placing in the schedule |
+| `speakerPortal.ts`, `speakerPortalPublic.ts`, `speakerTickets.ts`, `speakerSlidesPublic.ts` | Speaker portal: organiser side, speaker side, speaker tickets outside capacity, public slides |
 
 ## How it works
 

@@ -51,6 +51,12 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `event-broadcast` | Organiser broadcast, one row per recipient | | bulk |
 | `results-published` | Hackathon results (opt-in per event) | | bulk |
 | `attendance-check` | "Are you still coming?" | yes | bulk |
+| `follower-confirm` | A follow request from someone not signed in, or with an unverified address ([Follow an organisation](/features/followers)) | yes | guest sign-up |
+| `follower-new-event` | An organiser's **Tell your followers**, one row per follower; dropped at delivery if the event no longer qualifies or the person stopped following | | bulk |
+| `proposal-received` | A call-for-speakers proposal ([Call for speakers](/features/call-for-speakers)) | when sent without signing in (manage link) | transactional |
+| `proposal-accepted`, `proposal-waitlisted`, `proposal-rejected` | **Send decisions** on the proposal list | the acceptance, when it carries a response link | transactional |
+| `speaker-portal-invite` | **Invite to portal** or **Send new link** ([Speaker portal](/features/speaker-portal)) | yes | transactional |
+| `speaker-share-kit` | **Email share kit** to a speaker | | transactional |
 
 - **Capability-bearing rows** (`containsCapability`) carry a token or link that grants access. They are deleted after delivery or terminal failure instead of being kept as `SENT` or `FAILED`. The `feedback-certificate` payload holds ids only, and the signed claim link is created when the message is sent, so no capability waits in the queue.
 - **Retries**: up to 8 attempts. The delay is `2^attempts` minutes, capped at 60 minutes, or at 8 minutes for `password-reset` and `email-verification`, because those links expire after an hour. Each message gets a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry after an ambiguous SMTP failure can be de-duplicated by mail servers.

@@ -20,9 +20,10 @@ Every RSVP carries an opaque `checkInToken` that serves as the attendee's QR tic
 | `app/actions/checkin-station.ts`, `app/api/check-in/station/route.ts` | Set, rotate, reveal and disable the PIN; the station API |
 | `components/checkin/fastScan.ts`, `FastScanStatus.tsx` | Fast scan rules and result screen |
 | `lib/checkInListMutations.ts`, `lib/core/checkinLists.ts`, `lib/checkInLists.ts` | Custom lists: `commitListCheckIn`, `commitUndoListCheckIn`, list cores and gate |
+| `lib/core/sessionCheckIn.ts`, `lib/sessionCheckIn.ts`, `app/api/check-in/station/lists/route.ts` | Session lists, room mode and lists at the door station (see [Session check-in](/features/session-check-in)) |
 | `lib/idCardPrint.ts` | Badge layout maths, paper presets, templates, merge fields |
 | `lib/eventDashboard/doorOps.ts`, `app/api/events/[eventId]/analytics/live/route.ts` | Door analytics read from check-in history: **How the door ran** and the **Live now** card's route (see [Analytics](/features/analytics#event-analytics-tab)) |
-| `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page) |
+| `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page). It also offers **Add to calendar** (`/api/ticket/:token/calendar`), **My agenda**, **Share that you're going** (`/api/ticket/:token/share-card`) and shows a **Speaker** chip on a speaker ticket; see [Calendar feeds](/features/calendar-feeds), [Personal agenda](/features/personal-agenda), [Share kits](/features/share-kits) and [Speaker portal](/features/speaker-portal#speaker-tickets) |
 | `app/[orgSlug]/[eventSlug]/check-in/page.tsx` | Public PIN-locked station page |
 | `components/checkin/*` | Desk UI (`EventCheckInClient`, `CheckInQrScanner`, `CheckInListDesk`, `IdCardPrintDialog`, ...) |
 
@@ -144,11 +145,14 @@ The roster also says whether the event is grouped (`isGrouped`) and takes walk-i
 - **The day.** The station never accepts a day from the browser (the strict body schema has no `day`, so sending one is a 400); on per-day events it always uses today's operating day.
 - **What it shows.** Search (`lookup`, 12 results) matches names, or one whole email address exactly (case-insensitive), so masked emails can't be rebuilt from substrings. Emails are masked (`lib/stationPrivacy.ts`) except for the guest whose code this request scanned. Registration answers other than the organiser's door details (`checkInDetails`) are returned only for that scanned guest too, and the badge QR (`checkInQrToken`) only for a ticket token the request itself supplied, or a pass (the pass scan code). Booking companions show masked names, status and check-in state only.
 - **Overrides.** The station accepts `force` (the waitlist override) only when the event's **Door station can add walk-ins when full** switch (`stationCanOverrideCapacity`) is on; otherwise it hides the switch and refuses.
+- **Lists and rooms.** `POST /api/check-in/station/lists` checks guests into the organisers' lists an admin opened at the station and, with **Door station can check in to sessions**, into the session running in a room. It takes only a scanned or typed code, never an RSVP id, under the same proof, rules and limit ([Session check-in](/features/session-check-in#door-station)).
 - **Request hygiene.** The route checks same-origin and `application/json` first (`refuseCrossSiteJsonMutation`, 403 or 415) and reads at most 16 KiB of body (`readBoundedJson`, 413 beyond).
 
 ### Custom check-in lists
 
 Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `CheckInListRecord` (unique per list and RSVP) and `CheckInListEvent` history. `commitListCheckIn` locks the RSVP row `FOR UPDATE`, share-locks the list `FOR SHARE` (so it cannot be archived mid-scan), applies `gateListCheckIn` (the entry gate plus an optional `requiresEntryCheckIn`) and writes record and history. It **never** touches `RSVP.checkedInAt`, `CheckInEvent` or the realtime channel. Pass QR codes resolve through `resolvePassScanCode` here too. On a per-day event a list can be tied to one day (`CheckInList.eventDay`), and "Only after entry check-in" then means entry on that day. Setting up lists needs `EDIT_DETAILS`; scanning into them needs `CHECK_IN` (`lib/core/checkinLists.ts`).
+
+**Session lists.** With **Track attendance at sessions** on, every published programme session gets a list of its own (`CheckInList.sessionId`), kept in step with the programme by `syncSessionCheckInLists` and never edited by hand. Room mode (`?room=<trackId>`) sends each scan to the session running in that room now, chosen on the server. Organisers' own lists can also be opened at the PIN door station (`CheckInList.stationEnabled`), and the Yuyu app checks guests into lists and rooms from mobile contract 1.9.0. See [Session check-in](/features/session-check-in).
 
 ### Badge printing
 
@@ -160,6 +164,8 @@ The event Analytics tab reads check-in history; it never writes it. Two parts co
 
 - **How the door ran** (`loadDoorOps`) counts every `CheckInEvent` of the event in PostgreSQL. It shows check-ins and undos per minute, the busiest minute and the best five minutes, and the source folded into check-in desk, Yuyu app, door station or offline sync. It also counts staff, and adds a row per day on per-day events and per check-in list (from `CheckInListEvent`). `CheckInEvent` has no event id, so the history is reached through the event's registrations. A walk-in whose only check-in was undone is deleted with its registration, so its two history rows fall out of the count.
 - **Live now** polls `GET /api/events/:eventId/analytics/live` every 15 seconds while the tab is visible, from two hours before the start until the end. It shows checked in against going (today's day on per-day events), arrivals in the last 15 minutes and the last hour, and open list progress. The route answers only `canViewAnalytics` viewers and returns counts only. It is limited per user (`analyticsLive`) before any lookup, and gives every refusal the same empty `404`.
+
+Session lists are left out of **How the door ran** and **Live now**; the tab's **Session attendance** card counts them instead ([Session check-in](/features/session-check-in#analytics)).
 
 Staff names (never emails) appear only to organisation owners and admins. Walk-in admission and the undo that deletes a walk-in name their status-history reason (`walk-in`, `walk-in-undo`) with `setRsvpChangeReason` in the same transaction; see [Registration and RSVP](/features/registration-and-rsvp#status-history).
 

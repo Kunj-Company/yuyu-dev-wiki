@@ -28,7 +28,7 @@
 | `OWNER` | Everything in the organisation, plus members (`canManageMembers`), deleting the organisation (`canDeleteOrg`) and API clients |
 | `ADMIN` | Everything event-related: create, edit, publish, emails, feedback, reports, collaborators, webhooks |
 | `MEMBER` | Opens every event dashboard read-only; sees attendee data (guest lists, numbers, names) and acts on an event only through a grant |
-| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only `JUDGE`. A member who also holds a grant gets the grant |
+| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only `JUDGE`, `REVIEW_PROPOSALS` and `MANAGE_SPEAKERS`. A member who also holds a grant gets the grant |
 | Super-admin | Instance area only: verified email equal to `SUPER_ADMIN_EMAIL`, plus a TOTP step-up ([Auth and sessions](/architecture/auth-and-sessions#super-admin-step-up)) |
 
 A grant never implies another, and no grant reaches organisation-level operations (publishing, the Details form, emails, short links, collaborators, event groups and so on).
@@ -39,6 +39,10 @@ Some grants reach further than their name suggests, so grant them with care:
 - **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** owner/admin or `MANAGE_REGISTRATIONS` on the event. `admitWalkIn` (`lib/core/walkInEntry.ts`) re-reads the role and grant under the `Event` row lock, so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`.
 - **Per-day check-in** (**Separate check-in for each day** and **New day starts at**) is an `EDIT_DETAILS` setting (`setDailyCheckInForUser` in `lib/core/checkInDays.ts`, under the `Event` row lock, audited as `EVENT_DAILY_CHECK_IN_UPDATED`).
 - **Walk-in entry mode, places held for walk-ins and the door-station walk-in switches** change who can register and how many places are free, so they are owner/admin only (`setEntryModeForUser` and `setStationWalkInsForUser` in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
+- **`REVIEW_PROPOSALS` is isolated like `JUDGE`** (`ISOLATED_EVENT_GRANTS` in `lib/judgingPermissions.ts`): it opens the call-for-speakers review pages and satisfies no other check. A non-member holding only isolated grants is reviewer-only (`isReviewerOnly` in `lib/eventDashboard/capabilities.ts`) and sees nothing else of the event. Reviewers never see a proposal they are a speaker on. See [Call for speakers](/features/call-for-speakers#who-does-what).
+- **`MANAGE_SPEAKERS`** opens **Event page → Speakers**: speakers' private addresses, portal links, profile approvals, private answers, slides and speaker tickets. Owners, admins and `events.manage` roles hold it through their role. It is web-only, so the mobile API leaves it out of `GET /me`. See [Speaker portal](/features/speaker-portal).
+- **Programme switches.** **Offer personal agendas** and the "Now and next" notice need `PUBLISH_AND_SCHEDULE`; **Offer share kits** needs `EDIT_DETAILS`; **Track attendance at sessions** needs `events.manage` or `EDIT_DETAILS`. Display links for the "Now and next" screen and the door-station session switches need organisation permissions (`events.publish`, `events.manage`), never a grant. See [Personal agenda](/features/personal-agenda), [Now and next screen](/features/now-and-next), [Share kits](/features/share-kits) and [Session check-in](/features/session-check-in#permissions).
+- **Call for speakers set-up and decisions** need `events.manage` (`speakerCallOrganiser`); no co-organiser grant reaches them. **Emailing followers** needs the `followers.email` organisation permission ([Follow an organisation](/features/followers)).
 - **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents` (`app/actions/event-groups.ts`), and so do a group's short link create and regenerate (`createEventGroupShortLink`, `regenerateEventGroupShortLink` in `app/actions/shortLink.ts`, `action` rate limit, audited).
 
 ### Organisation helpers (`lib/permissions.ts`)
@@ -173,7 +177,7 @@ Access changes take effect in the same transaction as the change that causes the
 
 - **Resolve the organisation from the slug (or the machine credential), never from a client-supplied organisation id**, then re-read every target with an `organisationId` predicate. A foreign id must behave like an unknown one.
 - **UI visibility is never authorisation.** Every Server Action and route handler checks access itself.
-- **Grants are exact.** Never write `has(A) || has(B)` to let one grant stand in for another, and never let `JUDGE` satisfy a non-judging check. `tests/unit/event-capabilities.test.ts` and `tests/unit/judging-permissions.test.ts` pin the rules.
+- **Grants are exact.** Never write `has(A) || has(B)` to let one grant stand in for another, and never let `JUDGE` or `REVIEW_PROPOSALS` satisfy any check outside its own workspace. `tests/unit/event-capabilities.test.ts` and `tests/unit/judging-permissions.test.ts` pin the rules.
 - **Standalone grants never reach a series, and series grants never reach a standalone event.** `canAccessEvent` takes exactly one target.
 - **Refusals on dashboard pages are real HTTP statuses** (404, or 307 to `/dashboard`, the organisation or sign-in). Put any new `loading.tsx` below a guard layout. `tests/unit/dashboard-loading-boundaries.test.ts` checks this.
 - **Saved views are not grants.** A view only selects filters; the list's own check runs first.
