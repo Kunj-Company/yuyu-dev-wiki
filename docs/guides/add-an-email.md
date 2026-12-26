@@ -19,10 +19,11 @@ The worked example is `submission-received`, the opt-in receipt sent when a hack
 ## Before you start
 
 - Read [Background jobs](/architecture/background-jobs) and [Email and broadcasts](/features/email-and-broadcasts).
-- Decide three things now, because each one changes what you must add:
+- Decide four things now, because each one changes what you must add:
   1. **Does the payload carry a capability** (a raw token or a link that grants access)? If so, it must never be stored after delivery.
   2. **Which tier is it in?** Account-access email (password reset, verification, collaborator invitations) goes before everything. Everything else takes turns between organisations, and within one organisation transactional email goes first, then guests' own sign-up confirmations and "sign in to register" notices, then **bulk** kinds that an organiser sends to a whole audience at once.
   3. **Is it new since the release running in production?** Then the older worker will not recognise it during the overlap.
+  4. **Which category is it?** `essential` (the person needs it or asked for it: never unsubscribable), `event_messages` (an organiser's send to an event's audience) or `org_announcements` (news to an organisation's followers). The two opt-out categories get unsubscribe headers and a footer link, and are dropped at delivery for opted-out or bouncing addresses. See [Email preferences](/features/email-preferences#categories).
 - Organiser-controlled hackathon emails are off by default per event, and attendance confirmation is sent only by an owner/admin. Never add an automatic send for either (`AGENTS.md`).
 
 ## Steps
@@ -116,26 +117,28 @@ You don't handle SMTP failures in the branch. The loop around it does: a failure
 
 ### 5. Register the kind in the lists that apply
 
-All of these live in `lib/outbox.ts`:
+Every kind needs an entry in `OUTBOX_KIND_CATEGORIES` (`lib/email/categories.ts`); `tests/unit/email-categories.test.ts` reads the kinds from `lib/outbox.ts` and fails when one is missing. A kind in an opt-out category also needs a branch in `deliveryPreference` (`lib/email/preferences.ts`) that finds the event it is about.
+
+The rest live in `lib/outbox.ts`:
 
 | List | Add the kind when | Effect |
 | --- | --- | --- |
 | `containsCapability` | The payload carries a raw token or capability link | Row is deleted after delivery or terminal failure instead of being kept as `SENT`/`FAILED` |
 | `ACCOUNT_OUTBOX_KINDS` | It lets someone into their account or a dashboard | Claimed before every other kind, oldest first, outside the organisation turns |
 | `BULK_OUTBOX_KINDS` | An organiser sends it to a whole audience | Claimed last within its organisation's turn, after transactional mail and guests' own sign-up confirmations |
-| `OUTBOX_KINDS_ADDED_AFTER_1_0` (or its successor) | The kind is new since the release currently in production | The new release requeues rows the old worker failed as unknown, once |
+| `OUTBOX_KINDS_ADDED_AFTER_1_1` | The kind is new since the 1.1 release (every 2027 roadmap kind is listed here; `OUTBOX_KINDS_ADDED_AFTER_1_0` holds the kinds added before it) | The new release requeues rows the old worker failed as unknown, once |
 
 ```ts
-export const BULK_OUTBOX_KINDS: readonly string[] = ["event-broadcast", "attendance-check", "results-published", "event-invite"];
+export const BULK_OUTBOX_KINDS: readonly string[] = ["event-broadcast", "attendance-check", "results-published", "event-invite", CREW_SHIFT_SCHEDULE_KIND, "follower-new-event"];
 
-export const ACCOUNT_OUTBOX_KINDS: readonly string[] = ["password-reset", "email-verification", "collaborator-invite"];
+export const ACCOUNT_OUTBOX_KINDS: readonly string[] = ["password-reset", "email-verification", "collaborator-invite", EMAIL_CHANGE_VERIFICATION_KIND, ACCOUNT_DELETION_SCHEDULED_KIND, GUEST_DATA_LINK_KIND];
 
-export const OUTBOX_KINDS_ADDED_AFTER_1_0: readonly string[] = ["team-created", "team-member-added", "submission-received", "submission-link", "results-published", "attendance-check", "group-booking", "mfa-lockout-notice", "registration-sign-in", FEEDBACK_CERTIFICATE_OUTBOX_KIND];
+export const OUTBOX_KINDS_ADDED_AFTER_1_1: readonly string[] = [RETENTION_NOTICE_OUTBOX_KIND, CREW_SHIFT_SCHEDULE_KIND, CREW_SHIFT_CHANGE_KIND, ...SPONSOR_PORTAL_OUTBOX_KINDS, ...SPEAKER_PORTAL_OUTBOX_KINDS, ...ACCOUNT_LIFECYCLE_OUTBOX_KINDS, "proposal-received", "follower-confirm", "follower-new-event", ...DECISION_OUTBOX_KIND_LIST];
 ```
 
 The middle tier is set in `dueMessages` itself: a `rsvp-confirmation` with `guestInitiated: true` and every `registration-sign-in` wait behind the organisation's other transactional mail, because nobody proved they own the address. A new kind sent because someone typed an address on a public form belongs there too.
 
-`containsCapability` lists `rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check` and `group-booking`, plus `rsvp-status` when its payload carries a ticket token. `mfa-lockout-notice` and `registration-sign-in` carry no link that grants access, and `feedback-certificate` builds its signed link at send time.
+`containsCapability` lists `rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, the sponsor and speaker portal invitations, `follower-confirm` and the account lifecycle links (`ACCOUNT_LIFECYCLE_CAPABILITY_KINDS`: `account-deletion-scheduled`, `email-change-verification`, `guest-data-link`), plus `rsvp-status` when its payload carries a ticket token and proposal receipts and decisions that carry a private link. `mfa-lockout-notice` and `registration-sign-in` carry no link that grants access, and `feedback-certificate` builds its signed link at send time.
 
 Why the last list matters: during a rolling update or an image rollback, the previous release's worker can claim the new kind, doesn't recognise it, and marks it `FAILED` with `PermanentOutboxError`. `requeueKindsRejectedByOlderRelease` returns such rows to `PENDING` once (only rows with `attempts: 1` and that error, from the last 7 days, with `lastError` "Requeued: an older release could not send this kind"). A second failure leaves `attempts` at 2, so an undeliverable message is never retried in a loop. Also add the kind to the "do not run old and new side by side" list in `docs/production-operations.md`, and to the release's upgrade notes in `CHANGELOG.md` (the December release names `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate` there).
 
@@ -181,9 +184,10 @@ If you extended `OUTBOX_KINDS_ADDED_AFTER_1_0`, update the expectation in `tests
 - [ ] `asXPayload` guard with bounded strings and token-shape checks
 - [ ] Sender escapes values, cleans the subject, uses absolute links, greets with `greeting()`, sends text and HTML, passes `messageId`
 - [ ] Delivery branch drops messages whose target state has changed, or whose recipient is no longer the registration's address
+- [ ] Category added to `OUTBOX_KIND_CATEGORIES`; an opt-out kind has a `deliveryPreference` branch
 - [ ] Capability payloads added to `containsCapability`
 - [ ] Account-access kinds added to `ACCOUNT_OUTBOX_KINDS`; audience-wide sends added to `BULK_OUTBOX_KINDS`
-- [ ] New kinds added to `OUTBOX_KINDS_ADDED_AFTER_1_0` (or its successor) and to the upgrade notes in `docs/production-operations.md`
+- [ ] New kinds added to `OUTBOX_KINDS_ADDED_AFTER_1_1` and to the upgrade notes in `docs/production-operations.md`
 - [ ] Enqueued inside the transaction; opt-in gates enforced on the server
 - [ ] Unit tests for the guard, enqueue, delivery and drop paths
 - [ ] Help article updated if organisers can see or control the email

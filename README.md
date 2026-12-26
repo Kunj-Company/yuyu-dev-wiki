@@ -45,7 +45,7 @@ docs/
 - Contributors: run `npm run contributors` to refresh `contributors.json` from GitHub. It needs `GITHUB_TOKEN` or a `gh auth login` session, because some repositories are private.
 - Roadmap: move a card between columns, or remove it once the feature ships, by editing `docs/.vitepress/theme/roadmap.json`.
 - Mermaid is strict about syntax, and a parse error shows an error box instead of the diagram. In sequence diagrams, avoid `;` and `#` in message text. In flowcharts, quote labels that contain brackets or punctuation (`A["label (x)"]`).
-- VitePress treats `{{ ... }}` as Vue syntax. Wrap it in inline code or a code fence.
+- VitePress treats `{{ ... }}` as Vue syntax, even inside inline code (the code renders empty). Write inline code that contains `{{` as `<code v-pre>{{ ... }}</code>`, or put it in a code fence, which is safe.
 
 ## Component library
 

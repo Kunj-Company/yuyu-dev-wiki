@@ -37,6 +37,7 @@ const entries = [
   "lib/colorMode.ts",
   "lib/hostingCredit.ts",
   "lib/instanceBranding.ts",
+  "lib/kioskPath.ts",
   "lib/safeHttpUrl.ts",
   "lib/sidebar.ts",
   "lib/openSource.ts",

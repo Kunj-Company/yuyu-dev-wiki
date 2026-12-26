@@ -1,6 +1,6 @@
 # Integrate with APIs and webhooks
 
-Practical recipes for the two integration surfaces meant for your own systems: the read-only [machine API](/api/machine-api) and signed [organisation webhooks](/api/webhooks). This page shows how to call and receive them, and links to the reference pages for field lists, limits and internals instead of repeating them. Snippets assume Node 20 or newer (built-in `fetch`) and run with `npx tsx`.
+Practical recipes for the integration surfaces meant for your own systems: the [machine API](/api/machine-api) (reads, and a small set of idempotent writes), signed [organisation webhooks](/api/webhooks), the [MCP server](/api/mcp) for AI assistants, and the built-in [Google Sheets and Notion sync](/features/integrations). This page shows how to call and receive them, and links to the reference pages for field lists, limits and internals instead of repeating them. Snippets assume Node 20 or newer (built-in `fetch`) and run with `npx tsx`.
 
 All snippets use placeholder hosts and secrets. `yuyu.example` stands for your instance's `NEXT_PUBLIC_BASE_URL`.
 
@@ -10,10 +10,14 @@ All snippets use placeholder hosts and secrets. `yuyu.example` stands for your i
 | --- | --- |
 | A nightly export or a report | Poll the machine API on a schedule |
 | React within seconds when someone registers or checks in | A webhook receiver |
-| A mirror that is always right | Webhooks for speed, plus a periodic machine API poll to correct drift |
-| Email addresses, answers or tickets | Not available over either surface. Use the dashboard CSV export |
+| A mirror that is always right | Webhooks for speed, plus a periodic machine API poll (or the check-in change feed) to correct drift |
+| Email addresses or registration answers | The machine API with `registrations:read` plus `participants:contact:read` or `participants:answers:read`, granted only to a service that needs them |
+| Register people, approve them, check them in, or create and publish draft events from your system | Machine API writes with an `Idempotency-Key` |
+| A spreadsheet or Notion database that stays up to date, without code | **Settings → Integrations** ([Integrations](/features/integrations)) |
+| Let an AI assistant read or change the organisation's events | The [MCP server](/api/mcp) |
+| Ticket, check-in or certificate links | Never available over any surface. Tickets reach guests by email |
 
-Both surfaces are tenant-bound: whatever you build sees one organisation only.
+Every surface is tenant-bound: whatever you build sees one organisation only.
 
 ## Machine API
 
@@ -28,6 +32,13 @@ Pick the smallest scope set:
 | Event metadata only | `events:read` |
 | Rosters of confirmed participants | `participants:read` |
 | Roster filtered by attendance, or `checkedInAt` | `participants:read` and `participants:attendance:read` |
+| Registrations in every status, with email or answers | `registrations:read`, plus `participants:contact:read` and/or `participants:answers:read` |
+| Follow check-ins as they happen | `checkins:read` (the change feed) |
+| Series, the published programme, teams, feedback totals | `series:read`, `programme:read`, `teams:read`, `feedback:read` |
+| Register people from another system | `registrations:write` |
+| Check people in from your own scanner | `checkins:write` |
+
+The full list, with which scopes return personal data, is in [Machine API](/api/machine-api#scopes).
 
 `participants:attendance:read` alone grants nothing. A request that filters by `attendance=checked_in` or `not_checked_in`, or asks for `include=attendance`, without the scope gets `403 INSUFFICIENT_SCOPE`.
 
@@ -65,7 +76,7 @@ done
 
 ### 3. A typed client in TypeScript
 
-Types follow `eventDtoSchema` and `participantDtoSchema` in `lib/api/v1/schemas.ts`, as listed in [Machine API](/api/machine-api#response-examples). The client retries `429` after the `Retry-After` header and retries server errors with backoff. It never retries `4xx` other than `429`, because those will not change.
+Types follow `eventDtoSchema` and `participantDtoSchema` in `lib/api/v1/schemas.ts`, as described in [Machine API](/api/machine-api#event-fields). The client retries `429` after the `Retry-After` header and retries server errors with backoff. It never retries `4xx` other than `429`, because those will not change.
 
 ```ts
 // yuyu-client.ts
@@ -159,13 +170,34 @@ The `include=attendance` call needs both participant scopes. Drop `includeAttend
 | Authentication errors | Missing, malformed, unknown, expired, revoked and disabled credentials all return the same `401 INVALID_CREDENTIAL`. You cannot tell them apart, so check expiry and revocation in the dashboard |
 | Scope errors | `403 INSUFFICIENT_SCOPE`. Add the scope to the client. A credential does not need replacing when scopes change, because scopes belong to the client |
 | Not found | A missing event and another organisation's event both return `404 RESOURCE_NOT_FOUND` |
-| Strict queries | Unknown query parameters, including a caller-supplied organisation id, return `400 INVALID_REQUEST`. Send only `limit`, `cursor`, `attendance` and `include`. A query value containing a NUL byte is refused by the proxy with a plain-text `400`, not the JSON error |
+| Strict queries | Unknown query parameters, including a caller-supplied organisation id, return `400 INVALID_REQUEST`. Send only the parameters each route documents. A query value containing a NUL byte is refused by the proxy with a plain-text `400`, not the JSON error |
 | Per-day check-in | With `include=attendance`, participants of an event with separate check-in for each day also carry `dayCheckIns`, and `checkedInAt` is their earliest check-in on any day |
 | Page size | `limit` 1 to 100, default 50 |
-| Rate limit | 300 requests per minute per client address at the proxy, and 600 per minute per API client, keyed by the client, so extra credentials on one client do not add capacity. A `429` carries `Retry-After: 60`. There are no `X-RateLimit-*` headers. The client address comes from the operator's trusted proxy header, so several integrations behind one egress address share the proxy bucket |
+| Rate limit | 300 requests per minute per client address at the proxy, 600 reads and 60 writes per minute per API client, keyed by the client, so extra credentials on one client do not add capacity. A `429` carries `Retry-After: 60`. There are no `X-RateLimit-*` headers. The client address comes from the operator's trusted proxy header, so several integrations behind one egress address share the proxy bucket |
 | Caching | Every response is `Cache-Control: no-store`. Cache on your side if you poll often |
-| Idempotency | The API is read-only, so every request is safe to repeat. There is no `Idempotency-Key` header because there is nothing to deduplicate |
+| Idempotency | Reads are safe to repeat. Every write needs an `Idempotency-Key` header with a new random value per change: a retry with the same key and body replays the first answer (`Idempotent-Replayed: true`) and changes nothing. Keep the key with the job, so a retry after a timeout reuses it. `503 BUSY` and `429` are not stored, so retry those with the same key after `Retry-After` |
+| Guest emails | A write emails the guest only with `notify: true`, at most 200 a day per client (`429 CONFIRMATION_EMAIL_LIMIT`, nothing changed) |
 | Ordering | Newest created first, by `(createdAt desc, id desc)`. New registrations during a walk can appear on a page you already read, so deduplicate on `id` when you merge pages |
+
+### Writing: register and check in
+
+Writes run through the same rules as the dashboard (capacity, waitlist, approval, duplicates, event groups). Answers carry ids and statuses, never a ticket link.
+
+```bash
+# Register someone (a new key per change; reuse it only to retry this exact request)
+curl -sS -X POST -H "Authorization: Bearer $YUYU_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"email":"guest@example.test","name":"Guest Example","notify":true}' \
+  "$YUYU_BASE_URL/api/v1/events/$EVENT_ID/registrations"
+
+# Check them in (per-day events take "day": "YYYY-MM-DD")
+curl -sS -X POST -H "Authorization: Bearer $YUYU_API_TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  "$YUYU_BASE_URL/api/v1/events/$EVENT_ID/registrations/$REGISTRATION_ID/check-in"
+```
+
+A grouped event refuses registration writes with `PASS_REQUIRED`, an unconfirmed registration needs `"force": true` to be checked in (`NEEDS_FORCE`), and an event that is no longer a draft refuses edits with `DRAFT_ONLY`. The full list of writes and error codes is in [Machine API](/api/machine-api#writes).
 
 ### Rotating a credential
 
@@ -311,7 +343,7 @@ The seven types (`registration.created`, `registration.status_changed`, `checkin
 - Payloads never carry email addresses, user ids, answers or ticket links. `registration.id` is the registration (RSVP) id. It is the same value as the machine API participant `id`, so you can join the two.
 - On events with per-day check-in, `checkin.created` and `checkin.undone` carry `day: { date, number }`. Other events' payloads have no `day` key, so treat it as optional.
 - An event-group booking sends one `registration.created` per event it registers a pass for. Nothing in the payload identifies the pass, the booking or its contact.
-- The machine API returns only confirmed registrations on standalone events. Webhooks cover more: any registration status, and series occurrences (`event.kind` of `series_occurrence`).
+- The participants roster returns only confirmed registrations; `registrations:read` returns every status. Webhooks also cover series occurrences (`event.kind` of `series_occurrence`), which the machine API's registration reads do not.
 - Event types and payloads are fixed. You cannot filter by event or add fields. To add a type, see [Add a webhook event](/guides/add-a-webhook-event).
 
 ## Keeping both in step
@@ -319,12 +351,13 @@ The seven types (`registration.created`, `registration.status_changed`, `checkin
 A webhook receiver can miss events: it can be down for longer than the retry window, or the endpoint can be switched off after 20 consecutive failures (the dashboard shows **Auto-disabled**, and nothing is emailed). A robust mirror therefore:
 
 1. Applies webhook events as they arrive, deduplicating on the envelope `id`.
-2. Runs a scheduled walk of `GET /api/v1/events/:eventId/participants` for events that matter, and corrects differences. Use `include=attendance` if you track check-ins.
+2. Runs a scheduled walk of `GET /api/v1/events/:eventId/registrations` (or `/participants`) for events that matter, and corrects differences. To track check-ins without walking, follow `GET /api/v1/events/:eventId/check-ins` with its cursor: it lists every check-in, undo and removed registration in order, about a minute after each is recorded.
 3. Monitors endpoint health in **Settings → Webhooks**, and after fixing the receiver uses **Send test**, **Enable** and **Redeliver**.
 
 ## Further reading
 
-- [Machine API](/api/machine-api) and [Webhooks](/api/webhooks)
+- [Machine API](/api/machine-api), [Webhooks](/api/webhooks) and [MCP server](/api/mcp)
+- [Integrations: Google Sheets and Notion](/features/integrations)
 - [Extend the APIs](/guides/extend-the-apis) and [Add a webhook event](/guides/add-a-webhook-event)
 - [Ways to build on Yuyu](/build/overview)
 - [docs/API.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/API.md)

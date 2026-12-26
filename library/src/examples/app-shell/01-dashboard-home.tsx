@@ -11,8 +11,8 @@ export const meta = {
 const user = { name: "Asha Rao", email: "asha@example.org", image: null };
 
 const organisations = [
-  { slug: "blr-builders", name: "Bengaluru Builders", logoUrl: null, role: "OWNER", pendingApprovals: 3 },
-  { slug: "design-sundays", name: "Design Sundays", logoUrl: null, role: "ADMIN", pendingApprovals: 0 },
+  { slug: "blr-builders", name: "Bengaluru Builders", logoUrl: null, role: "OWNER", nav: { eventGroups: true, analytics: true, settings: true }, pendingApprovals: 3 },
+  { slug: "design-sundays", name: "Design Sundays", logoUrl: null, role: "ADMIN", nav: { eventGroups: true, analytics: true, settings: true }, pendingApprovals: 0 },
   { slug: "robo-club", name: "Robo Club", logoUrl: null, role: "COLLABORATOR", pendingApprovals: 1 },
 ];
 

@@ -1,6 +1,6 @@
 # Background jobs
 
-Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit and registration form counters into PostgreSQL and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
+Yuyu has no separate worker service. Every Node.js app process starts one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit and registration form counters into PostgreSQL and records a heartbeat; another delivers organisation webhooks from `WebhookDelivery`; and another runs the [integration sync](/features/integrations) pass (Google Sheets and Notion). Later roadmap features add their own passes beside these. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
 
 ## Key files
 
@@ -13,12 +13,19 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/email/transporter.ts` | `withPooledEmailTransport`: one SMTP login and connection per pass |
 | `lib/deliveryTurn.ts` | `markOrganisationsServed`: fair turns between organisations for email and webhooks |
 | `lib/webhooks/delivery.ts` | `deliverWebhookBatch`, claim with `FOR UPDATE SKIP LOCKED`, turns, retry schedule, slow replies, auto-disable |
-| `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
+| `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit, and mark registrations for integration syncs |
+| `lib/wallet/updates.ts` | `runWalletUpdates`: live wallet pass updates ([Wallet passes](/features/wallet-passes)) |
+| `lib/push/worker.ts` | `runPushDelivery`, `queueApprovalDigests`, `purgePushData` ([Push notifications](/features/push-notifications)) |
+| `lib/integrations/worker.ts` | `runIntegrationSyncBatch`: claim due syncs, refresh tokens, write and delete outside rows ([Integrations](/features/integrations#the-sync-worker)) |
+| `lib/mcp/oauth/cleanup.ts` | `purgeMcpOAuthData`, called from retention |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
 | `lib/formAnalytics/flush.ts` | `flushFormAnalytics`: registration form counters from Redis into `EventFormDailyStat` and `EventFormFieldDailyStat`; `flushGroupFormAnalytics`: event group form counters into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` |
-| `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
+| `lib/operationalHeartbeat.ts` | `OperationalHeartbeat` rows: `outbox-scheduler`, and `retention-policies` (`RETENTION_HEARTBEAT_KEY`) for the daily retention job |
+| `lib/email/bounceMailbox.ts` | `pollBounceMailbox`: the optional bounce mailbox, read beside the email drain |
+| `lib/core/accountDeletion.ts` | `processDueAccountDeletions`: accounts whose deletion grace period ended |
+| `lib/retention/job.ts` | `runRetentionPolicies`: the daily retention policy job |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
 
 ## How it works
@@ -53,8 +60,10 @@ sequenceDiagram
 
 - The **email timer** calls `runOutboxScheduler({ webhooks: false })` and skips a tick while the previous pass is still running.
 - The **webhook timer** calls `runWebhookPass()`. Only one webhook pass runs per process: a second caller shares the running pass (`globalThis.__yuyuWebhookPass`). Slow receivers can take most of a minute, so webhooks never delay email or the next email pass.
+- The **wallet timer** calls `runWalletUpdatePass()` and the **push timer** `runPushPass()`, each with the same one-pass-per-process guard (`__yuyuWalletPass`, `__yuyuPushPass`). Both do nothing until a super admin turns the feature on, and neither ever fails or delays the email pass.
+- The **integration timer** calls `runIntegrationPass()`, which runs `runIntegrationSyncBatch()` once per process at a time (`globalThis.__yuyuIntegrationPass`) within a 40-second budget. Claims use `FOR UPDATE SKIP LOCKED` with a 5-minute lease and take turns between organisations (`DeliveryTurn`, queue `integration`); request budgets per provider and per connection are shared by all replicas in `IntegrationQuotaWindow`. A failed pass goes to `logOpsError` and never touches email or webhooks.
 
-`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
+`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks, wallet updates, push delivery and the integration pass in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
 
 ### Email outbox
 
@@ -66,8 +75,8 @@ sequenceDiagram
 
 **Which message goes next.** `dueMessages` orders due `PENDING` rows like this:
 
-1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`). A burst of sign-up confirmations never delays someone signing in.
-2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices and `feedback-certificate` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
+1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`, `email-change-verification`, `account-deletion-scheduled`, `guest-data-link`). A burst of sign-up confirmations never delays someone signing in.
+2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices, `feedback-certificate` links and `follower-confirm` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`, `crew-shift-schedule`, `follower-new-event`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
 3. **Rows are ordered by turn, then tier, then the organisation served least recently** (`DeliveryTurn`, queue `email`), then age. So every organisation's first message goes before anyone's second, and within one turn a transactional message from a recently served organisation still goes before a bulk message from one served less recently. Least-recently-served decides only between messages of the same turn and tier, which is how every organisation is still reached within a few batches when there are more than one batch holds.
 
 One organisation's backlog, such as a flood of anonymous sign-ups to one public event or a large broadcast, therefore only delays that organisation's own mail.
@@ -77,11 +86,11 @@ One organisation's backlog, such as a flood of anonymous sign-ups to one public 
 **Inside a batch:**
 
 1. Return stale claims (`PROCESSING` with `lockedAt` older than 15 minutes) to `PENDING`.
-2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
+2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) or `OUTBOX_KINDS_ADDED_AFTER_1_1` (the 2027 roadmap kinds: the retention notice, `crew-shift-schedule` and `crew-shift-change`, the sponsor and speaker portal kinds, the account deletion, email change and guests' data kinds, `proposal-received` and the decision kinds, `follower-confirm` and `follower-new-event`) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
 3. Claim each row with `updateMany({ where: { id, status: PENDING }, data: { status: PROCESSING, lockedAt, attempts: +1 } })`. If the count is not 1, another worker has it, and no allowance is used.
 4. **Then** take one send from the minute's allowance. If it is spent, hand the message back unchanged (same `attempts`) and end the batch. Record the organisation's turn in `DeliveryTurn` (not for account kinds).
 5. Dispatch on `kind`. Most kinds re-read current state and drop the message if it no longer applies: an RSVP whose status changed, a recipient who is no longer one of the registration's addresses (an organiser corrected it), a team whose management token was regenerated, or an attendance link that was rotated.
-6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, and `rsvp-status` with a ticket token) are **deleted**. Others become `SENT`.
+6. On success, capability-bearing kinds (`rsvp-confirmation`, `password-reset`, `email-verification`, `collaborator-invite`, `team-created`, `team-member-added`, `submission-link`, `attendance-check`, `group-booking`, `follower-confirm`, `speaker-portal-invite`, `rsvp-status` with a ticket token, and `proposal-received` or `proposal-accepted` when they carry a private proposal link) are **deleted**. Others become `SENT`.
 7. On failure:
    - An SMTP failure that certainly happened **before the message** (login, never connected, greeting or hello refused, setup timeouts; `isSmtpErrorBeforeMessage`) returns the message to the queue without using a retry, raises one "Email delivery paused" alert, and ends the pass.
    - Any other failure uses a retry: after `2^attempts` minutes, capped at 60 minutes (8 minutes for `password-reset` and `email-verification`, whose links expire after an hour). A connection reset, timeout or 421 while the message was being sent also ends the pass. So a message that itself breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit.
@@ -102,6 +111,14 @@ Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry 
 
 Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 
+### Wallet pass updates
+
+`runWalletUpdates` (`lib/wallet/updates.ts`) runs only while **Keep wallet passes up to date** is on. Database triggers (`wallet_pass_mark_changed`) mark `WalletPass` rows due when something a pass shows changes; the worker claims due rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, rebuilds each pass, and delivers only a real change: an empty APNs push to each registered Apple device (at most 120 devices per run) and a PATCH of the Google class and object. A run stops taking passes after 40 seconds. Network errors, 429 and 5xx retry after 1 min, 5 min, 15 min, 1 h and 3 h, then give up with one warning. See [Wallet passes](/features/wallet-passes#live-updates).
+
+### Push delivery
+
+`runPushDelivery` (`lib/push/worker.ts`) claims due `PushMessage` rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, taking turns between organisations (`DeliveryTurn`, queue `push`), 100 per batch, ten sends at a time, at most 30 seconds per pass, and only for devices whose channel (web push, FCM, APNs) is on. Retries follow 30 s, 2 m, 10 m and 30 m (or `Retry-After`), up to five attempts; gone answers delete the device. Push is outside the email outbox and its send rate. The same pass queues the hourly **approval digest** (`queueApprovalDigests`), claimed by one replica through the `push-approval-digest` row of `OperationalHeartbeat`. See [Push notifications](/features/push-notifications#delivery).
+
 ### Retention
 
 `purgeExpiredOperationalData(now)` deletes, in one transaction:
@@ -117,10 +134,27 @@ Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 | `MobileRefreshTokenHistory` | Its session is revoked or past its refresh expiry, or the row was rotated away more than 60 days ago (the refresh-token lifetime) |
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
+| `OrganisationFollower` | Unconfirmed follow requests whose confirmation link has expired (`confirmedAt` null, `confirmExpiresAt < now`) |
+| `WalletPass` (live wallet passes, with their tokens and device registrations) | 30 days after the event ends |
+| `ApiIdempotencyKey` | `expiresAt < now` (24 hours after the first request with the key; [Machine API](/api/machine-api#idempotency)) |
+| `McpUsageDay` | Older than 90 days (`mcpUsageCutoff`) |
+
+After it, `purgeExpiredBounceRecords` (its own transaction; a failure is logged and never fails the pass) deletes the bounce records that no longer do anything ([Bounces and complaints](/features/email-bounces)):
+
+| Rows | Rule |
+| --- | --- |
+| `EmailSoftBounce` | Older than seven days |
+| `EmailSuppression` `SOFT_BOUNCE` | `expiresAt` passed. Hard-bounce, complaint and manual suppressions stay until a super-admin removes them |
+| `EmailDeliveryDay` | Days older than 90 |
+| `EmailSendRecord`, `EmailFeedbackReceipt` | Older than 30 days |
+
+Then `purgePushData` deletes sent and failed `PushMessage` rows after 7 days, pending rows past their expiry, ticket-page push devices 7 days after their event, account devices left stale by a session change for 30 days, and app devices whose session was revoked or can no longer be refreshed. Its failure never fails the pass.
+
+Then `purgeMcpOAuthData` ([MCP server](/api/mcp)) deletes MCP authorization codes a day after they expire, grants that can no longer be refreshed and revoked grants after 30 days, and assistant registrations never used within a day or unused for 90 days that hold no grant or code. Its failure is logged and never fails the pass.
 
 After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing references and that are more than a day old. It runs at most hourly per process, 200 keys at a time, and its failure never fails the pass. Replacing or clearing an image also releases the old file right after the save (`releaseUploads`), and deleting an organisation deletes its files (`purgeOrganisationUploads`). A file still referenced anywhere is kept. This is why the app's storage credentials need delete permission.
 
-Retention never deletes business or audit data.
+This operational clean-up never deletes business or audit data. Removing guests' personal details and old audit entries is the separate, opt-in [retention policy job](#retention-policies) below.
 
 ### Page visit flush
 
@@ -133,6 +167,20 @@ Event group pages share the pass: their counters live under `yuyu:pa:g:` with th
 Right after the page visit flush, every pass calls `flushFormAnalytics()` (`lib/formAnalytics/flush.ts`). `POST /api/form-events` and tracked `POST /api/rsvp` requests only add signed counters under `yuyu:fa:` (per event-day, and per question key; an in-process map without Redis; no salt or hash). The flush takes up to 200 event-days at a time, up to 2,000 per pass, and upserts each into `EventFormDailyStat` and `EventFormFieldDailyStat` in one transaction while the event exists, never letting a stored count go below zero (a withdrawn "left without registering" can arrive on a day with nothing to take from). Past 250 question keys for one event and day, the rest go to `@other`. Taking an event-day removes it from the store, so each count is added exactly once; a failed write puts it back. It never throws, and its counters also expire after 3 days.
 
 Event group forms come next (`flushGroupFormAnalytics()`, the same code with the group scope). `POST /api/form-events` with a group id and tracked group bookings add to their own counters under `yuyu:fga:` (queue `yuyu:fga:dirty`), and the flush writes each group-day into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` only while the group exists, with the same floor at zero, 250-key cap and limits per pass. The table names in its SQL come from a fixed map, never from input. Event form keys are unchanged, so an older release that only knows events never takes a group-day. See [Analytics](/features/analytics#event-group-forms).
+
+### Bounce mailbox poll
+
+When the super-admin has turned on the bounce mailbox, every pass starts `pollBounceMailbox()` (`lib/email/bounceMailbox.ts`) at the same time as the email drain and waits for it at most 45 seconds from the pass's start (`BOUNCE_MAILBOX_WAIT_MS`); a longer poll finishes on its own. One replica polls at a time, about once a minute, under a two-minute lease on the one-row `EmailBounceMailboxState`. A poll reads at most 50 new messages for at most 25 seconds and never throws. See [Bounces and complaints](/features/email-bounces#the-bounce-mailbox).
+
+### Account deletions
+
+After the counter flushes, every pass calls `processDueAccountDeletions()` (`lib/core/accountDeletion.ts`): up to 5 accounts whose seven-day grace period has ended, each deleted in its own long transaction (`deleteAccountNow`). An account that fails or has to wait is retried only after 30 minutes, behind accounts not yet tried. A failure raises an operational alert and never fails the pass. See [Account deletion](/features/account-deletion#the-scheduled-deletion).
+
+### Retention policies
+
+Last, every pass calls `runRetentionPolicies()` (`lib/retention/job.ts`). It does real work once a day: it claims the `retention-policies` heartbeat row only when the last complete run is more than a day old and no claim is younger than 10 minutes, so one replica works at a time and a finished day costs one read. A pass then sends owners' notices and removes due personal details in batches of 200 rows for at most 15 seconds, recording where it stopped in `OperationalHeartbeat.resumeAfter` so the next pass carries on. With an audit log retention set, it also deletes old `AuditEvent` rows in batches of 5,000. It never fails the pass. Super admin → Operations shows the last run. See [Retention policies](/features/retention-policies#the-daily-job).
+
+The scheduler's result also carries `bounceMailbox` (while the mailbox is on), `accountDeletions` and `retention`.
 
 ### Database-side writer: registration status history
 
@@ -151,9 +199,9 @@ One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_histo
 - **Capability payloads (tokens, links) are deleted after delivery, expiry or terminal failure.** Add new capability kinds to `containsCapability`.
 - **A broadcast count changes only in the transaction that finishes its message**, and only when the claim-checked change hit the row. `event-broadcast` stays out of `OUTBOX_KINDS_ADDED_AFTER_1_0`, because that requeue does not reverse a count.
 - **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`. Kinds that let someone into an account belong in `ACCOUNT_OUTBOX_KINDS`.**
-- **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_0`** (or its successor). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
+- **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_1`** (the successor of `OUTBOX_KINDS_ADDED_AFTER_1_0`; the crew shift and sponsor portal kinds are there). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
 - **Hackathon emails and attendance confirmation are never sent automatically.** The scheduler knows nothing about attendance checks, and an integration test asserts that running it creates none.
-- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery. The page visit and registration form flushes never fail the pass either.
+- **A webhook, wallet or push failure never fails the email pass**, those passes never delay email, and heartbeat failures never stop delivery. The page visit and registration form flushes never fail the pass either.
 - **Change the send rate through the setting**, not by editing the drain loop. Gmail and Google Workspace refuse logins when mail is sent too fast with one login per message (`docs/DECISIONS.md`, 2026-11-03); the pooled connection is what makes higher rates possible.
 
 ## Making changes
@@ -177,6 +225,7 @@ One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_histo
 | Broadcast delivery counts | `tests/unit/outbox-broadcast-delivery-counts.test.ts`, `tests/integration/broadcast-delivery-counts.db.test.ts` |
 | Page visit and form flushes | `tests/unit/page-analytics.test.ts`, `tests/unit/form-analytics.test.ts`, `tests/integration/page-analytics.db.test.ts`, `tests/integration/group-page-analytics.db.test.ts`, `tests/integration/form-analytics.db.test.ts`, and the Redis store suites `page-analytics-redis.db.test.ts` and `form-analytics-redis.db.test.ts` |
 | Status history trigger | `tests/integration/rsvp-status-history.db.test.ts` |
+| Wallet updates and push delivery | `tests/integration/wallet-pass-updates.db.test.ts`, `tests/integration/push-notifications.db.test.ts`, `tests/unit/push-notifications.test.ts` |
 | No automatic attendance sends | `tests/integration/attendance-check.db.test.ts` |
 
 ```bash

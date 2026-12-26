@@ -223,7 +223,7 @@ const docs: ComponentDoc[] = [
       {
         items: [
           { name: "user", type: "ShellUser", required: true, description: "{ name: string | null; email: string | null; image: string | null }. Shown in the account menu." },
-          { name: "organisations", type: "ShellOrganisation[]", required: true, description: "{ slug, name, logoUrl, role, pendingApprovals }. role is OWNER, ADMIN, MEMBER or COLLABORATOR." },
+          { name: "organisations", type: "ShellOrganisation[]", required: true, description: "{ slug, name, logoUrl, role, customRoleName?, nav?, pendingApprovals }. role is OWNER, ADMIN, MEMBER or COLLABORATOR. customRoleName replaces the role label for a member with a custom role. nav ({ eventGroups, analytics, settings }) says which organisation menu items the person's permissions open; without it those items are hidden. The pages check again." },
           { name: "initialCollapsed", type: "boolean", default: "false", description: "Start with the icon rail. Toggling writes a cookie (SIDEBAR_COOKIE) so the server renders the same width." },
           { name: "children", type: "ReactNode", required: true, description: "Page content, placed in a main element capped at 1200px." },
         ],

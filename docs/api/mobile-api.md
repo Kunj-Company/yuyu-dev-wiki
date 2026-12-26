@@ -38,7 +38,7 @@
 
 ## Contract versions
 
-`info.version` in `docs/mobile-api.openapi.yaml` is **1.6.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.6.0 server. The history is at the top of the OpenAPI file:
+`info.version` in `docs/mobile-api.openapi.yaml` is **1.10.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a newer server. The history is at the top of the OpenAPI file:
 
 | Version | Adds | What a client should do |
 | --- | --- | --- |
@@ -49,6 +49,10 @@
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the raw value, lowercase hex) on offline roster rows. The raw `ticketToken` and `passScanCode` there are deprecated | Hash each parsed scan and match the hashes. Store only the hashes. The raw fields are removed after the Android release that matches hashes |
 | 1.5.0 | An optional `Idempotency-Key` request header on `POST …/broadcasts` | Send a new key per message, and the same key when retrying it |
 | 1.6.0 | An optional `deviceToken` (`ykd_…`) on every `Session`, and an optional `X-Yuyu-Device-Token` request header on `POST /auth/login` | Store the token per account and send it on password sign-in. See [Known-device token](#known-device-token-1-6-0) |
+| 1.7.0 | Add walk-in for individual events outside an event group: `GET` and `POST …/check-in/walk-ins` ([On-the-spot registration](/features/walk-ins)) | Offer **Add walk-in** when the `GET` answers `available: true`; offer the over-capacity choice only when `canOverride` is true |
+| 1.8.0 | The personal agenda: `GET /me/registrations/:rsvpId/agenda`, and `PUT`/`DELETE` `/me/registrations/:rsvpId/agenda/:sessionId` ([Personal agenda](/features/personal-agenda)) | Offer stars on the programme when the agenda answers `open: true`. New paths only |
+| 1.9.0 | Check-in lists and room mode: `GET …/check-in/lists`, `POST …/check-in/lists/:listId` with `/undo`, `/lookup` and `/guests`, `POST …/check-in/rooms/:trackId`, and the error code `NO_SESSION` ([Session check-in](/features/session-check-in)) | Offer lists and rooms at the desk. Show `NO_SESSION`'s message, which names the next session |
+| 1.10.0 | Push notifications in the apps: `GET`/`POST /me/push-devices`, `PATCH`/`DELETE /me/push-devices/{deviceId}` ([Push notifications](/features/push-notifications#the-yuyu-apps-mobile-api-1-10-0)) | Register the FCM or APNs token after every sign-in and whenever the platform issues a new one; open `data.url` (Android) or `url` (iOS) on tap |
 
 Event groups also added, without a version entry of their own, the error codes `PASS_REQUIRED` and `NOT_REGISTERED`, an optional `passScanCode` on roster rows and an optional roster flag `isGrouped`. Clients must ignore fields they do not know and fall back to the HTTP status for unknown codes.
 
@@ -91,6 +95,7 @@ Retention (`lib/retention.ts`) drops the history of revoked and expired sessions
 Sign-in sources:
 
 - `POST /auth/login` uses the same credential verifier as web sign-in (`verifyPasswordCredentials` in `lib/credentialsAuth.ts`). `totp` accepts an authenticator code or a recovery code. A bad credential or malformed body gets `INVALID_REQUEST` with "Email or password is incorrect.". `MFA_REQUIRED` is returned only after a correct password. Sign-in limits and second-factor lockouts both answer `RATE_LIMITED`: after 5 wrong codes in a row the account waits 1 minute, doubling up to 15 minutes, and the answer carries that wait in `Retry-After` with the message "Too many incorrect codes. Try again in N minutes." (`lib/mfaLockout.ts`).
+- An account with a pending deletion ([Account deletion](/features/account-deletion)) gets `INVALID_REQUEST` with an explanation pointing to the Keep my account email, only after a correct password and second factor. `issueMobileSession` also refuses it, so no sign-in path, Google included, issues a session while the deletion is pending.
 - `POST /auth/google` takes `{ idToken }`. The token's signature is checked against Google's JWKS, along with the issuer, expiry and `email_verified`. `aud` must be the web client id or one of `GOOGLE_MOBILE_CLIENT_IDS`, and when it is the web client id, `azp` must be one of those mobile ids. **`GOOGLE_MOBILE_CLIENT_IDS` is required:** while it is unset the endpoint answers `FORBIDDEN` and `GET /auth/config` reports Google sign-in as disabled. The linking policy is the web's (`lib/googleSignIn.ts`): a Google identity links only to the account whose email equals the token's verified email, never to an existing password account whose email is unverified, and a first link to an account that has a password, or that is linked to another Google identity, also needs an address Google is authoritative for (`@gmail.com`, `@googlemail.com`, or a Workspace `hd` equal to the email's domain). Otherwise the answer is `FORBIDDEN` and the person signs in with their password. New links are audited as `GOOGLE_ACCOUNT_LINKED`.
 
 ### Known-device token (1.6.0)
@@ -146,7 +151,16 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `PATCH` | `/me` | Auth | Update the display name |
 | `GET` | `/me/registrations` | Auth | Upcoming, past and certificates (first 50 of each) |
 | `GET` | `/me/registrations/:rsvpId/team` | Auth | The caller's team for one of their own RSVPs |
-| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family |
+| `GET` | `/me/following` | Auth | Organisations the caller follows (`slug`, `name`, `logoUrl`, `followingSince`): follows tied to the account and those made with its verified address ([Follow an organisation](/features/followers)) |
+| `PUT`, `DELETE` | `/me/following/:orgSlug` | Auth | Follow (`following`, or `confirmation_sent` for an unverified account) and unfollow. Idempotent, `NOT_FOUND` for an unknown organisation, `follow` rate limit shared with the website |
+| `GET` | `/me/registrations/:rsvpId/agenda` | Auth | The caller's agenda for one of their own registrations: `{ open, sessions }`, each session with `clashesWith` (1.8.0) |
+| `PUT`, `DELETE` | `/me/registrations/:rsvpId/agenda/:sessionId` | Auth | Star or unstar a published session; answers the updated agenda. Starring on a closed agenda is `CONFLICT`; unstarring always works. `agenda` rate limit (1.8.0) |
+| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family. Crew tickets and sponsor staff passes are refused like on the web |
+| `GET` | `/me/push-devices` | Auth | Which app channels are on, the categories, and the account's devices (`thisApp` marks this session's phone). Never an endpoint or token (1.10.0) |
+| `POST` | `/me/push-devices` | Auth | Register this phone: `platform` (`android` or `ios`), `token`, optional `deviceName`. Idempotent; `409 CONFLICT` when the channel is off. `pushDevice` limit (1.10.0) |
+| `PATCH`, `DELETE` | `/me/push-devices/:deviceId` | Auth | Set the categories a device turned off, or remove it. Another account's device is `NOT_FOUND` (1.10.0) |
+
+`GET /me` lists only the grants the app can act on: the web-only grants (`JUDGE`, `MANAGE_VOLUNTEERS`, `MANAGE_SPONSORS`, `REVIEW_PROPOSALS` and `MANAGE_SPEAKERS`) are left out of `collaborations`, and a grant made only of them opens no organiser route (`lib/mobile/permissions.ts`).
 
 ### Public
 
@@ -179,7 +193,14 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `…/check-in/lookup?q=` | `CHECK_IN` (core) | Name, email or team search, `q` 2 to 200 characters (up to 12 rows) |
 | `GET` | `…/check-in/stats` | `checkIn` | Confirmed, checked in, ten most recent |
 | `GET` | `…/check-in/roster` | `CHECK_IN` (core) | Offline roster with `ticketTokenHash` and `passScanCodeHash` (1.4.0), plus the deprecated raw `ticketToken` and `passScanCode` |
+| `GET` | `…/check-in/walk-ins` | `checkIn` | Whether this person can add walk-ins here, the Ask at the door questions, places taken, `capacity`, `full`, `canOverride` (1.7.0) |
+| `POST` | `…/check-in/walk-ins` | `checkIn`, and registration management to override (core, under the `Event` row lock) | Register, confirm and check in a walk-in (`name`, optional `email`, `answers`, `overrideCapacity`, `day`); `201`. Never returns the ticket token (1.7.0) |
 | `POST` | `…/check-in/sync` | `CHECK_IN` (core) | Upload 1 to 500 offline check-ins. Each item that needs a write is charged to the caller's `checkinSync` allowance (300 a minute), and items over it come back in `failed` to retry later |
+| `GET` | `…/check-in/lists` | `checkIn` (core) | Open check-in lists (organisers' own, then session lists by live start) with collected and eligible counts, and each room's current and next session (1.9.0). `search` rate limit |
+| `POST` | `…/check-in/lists/:listId` | `checkIn` (core) | Check a guest in to one list by `rawInput` or `rsvpId`, with the web list desk's rules (entry first, waitlist `NEEDS_FORCE`, archived lists `CONFLICT`). A repeat answers `alreadyCheckedIn: true` (1.9.0) |
+| `POST` | `…/check-in/lists/:listId/undo` | `checkIn` (core) | Undo a list check-in (1.9.0) |
+| `GET` | `…/check-in/lists/:listId/lookup?q=`, `…/check-in/lists/:listId/guests?filter=&q=&cursor=` | `checkIn` (core) | Search (up to 12 rows) and the paged list roster, 100 a page (1.9.0) |
+| `POST` | `…/check-in/rooms/:trackId` | `checkIn` (core) | Room mode: the server picks the session open in that room now from its own clock and the live programme. Nothing open is `NO_SESSION` (1.9.0) |
 | `GET` | `…/broadcasts/meta` | `sendEmails` | Templates, designs, placeholders, last 20 sends |
 | `POST` | `…/broadcasts/count`, `/preview`, `/test` | Admin (core) | Audience count, rendered preview, test to own inbox |
 | `POST` | `…/broadcasts` | Admin (core) | Queue a broadcast, returns `201`. Optional `Idempotency-Key` header (1.5.0) |
@@ -188,11 +209,11 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `POST` | `…/feedback/state` | Admin (core) | Open or close the feedback form |
 | `POST` | `…/registration/state` | Admin (core) | Close or reopen sign-ups |
 
-"Registration managers (core)" means the shared RSVP cores decide, using `canManageRegistrationsFor` (organisation owner or admin, or the event's `MANAGE_REGISTRATIONS` grant). The `manageRegistrations` flag returned to the app stays admin-only in this contract version, so the app hides those controls from grant holders. "Admin (core)" means the core requires an organisation owner or admin.
+"Registration managers (core)" means the shared RSVP cores decide, using `canManageRegistrationsFor` (organisation `events.manage` or `guests.manage`, or the event's `MANAGE_REGISTRATIONS` grant). The `manageRegistrations` flag returned to the app follows only the organisation permissions in this contract version, so the app hides those controls from grant holders. "Admin (core)" means the core requires the matching organisation permission (`guests.email` for broadcasts, `events.manage` for feedback, `events.publish` for the registration window), which owners, admins and [custom roles](/features/custom-roles) can hold. The grants `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, `MANAGE_SPONSORS` and `MANAGE_VOLUNTEERS` are web-only: `GET /me` leaves them out of collaborations, and a grant made only of them opens no organiser route.
 
 ### Judging
 
-All judging routes use `judgingRoute` (`resolveJudgeContext`: organisation owner or admin, or the event's `JUDGE` grant). An event without submissions switched on is `NOT_FOUND`.
+All judging routes use `judgingRoute` (`resolveJudgeContext`: organisation `events.manage`, or the event's `JUDGE` grant). An event without submissions switched on is `NOT_FOUND`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -319,6 +340,7 @@ From `MOBILE_ERROR_STATUS` in `lib/mobile/http.ts`:
 | `CAPACITY_FULL` | 409 | No free unit |
 | `JUDGING_CLOSED` | 409 | Judging not `OPEN` |
 | `INCOMPLETE_SCORES` | 409 | Review submitted before every criterion is scored |
+| `NO_SESSION` | 409 | Room-mode check-in with no session open in the room; the message names the next session (1.9.0) |
 | `RATE_LIMITED` | 429 | With `Retry-After`: 60 by default, or the actual wait (a second-factor lockout, a registration limit) |
 | `INTERNAL_ERROR` | 500 | Unexpected exception, logged by category only |
 
@@ -340,7 +362,7 @@ Validation refusals added in the December 2026 security release, all `INVALID_RE
 | Password sign-in (`checkSignInRateLimit`) | Shared with the web: `signInAccountClient`, 10 per 10 minutes per account and client address (IPv6 per /48), then `signInAccount`, 600 per hour per account across all addresses. A valid `X-Yuyu-Device-Token` (1.6.0) skips only `signInAccount` |
 | `mobileAuth` (per address) | 30 per minute on `POST /auth/refresh` |
 | `mobileApi` (per user) | 300 authenticated requests per minute, keyed by a hash of the user id |
-| Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`…) |
+| Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`, `pushDevice`…) |
 
 Every per-address limit reads the client address from the trusted proxy header only (`lib/clientIp.ts`, `TRUSTED_PROXY_IP_HEADER` and `TRUSTED_PROXY_HOPS`) and groups IPv6 clients by /64. In production these limits fail closed: while Redis is unavailable, limited requests are refused rather than allowed.
 

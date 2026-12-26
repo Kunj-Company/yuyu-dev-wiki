@@ -54,8 +54,9 @@ The wiki is public, and production can lag behind Yuyu's `main`.
   `[Mutation cores](/architecture/mutation-cores)`.
 - Mermaid is strict: in sequence diagrams avoid `;` and `#` in message text, and
   in flowcharts quote labels with brackets or punctuation.
-- VitePress reads `{{ ... }}` as Vue syntax: put it in inline code or a code
-  fence.
+- VitePress reads `{{ ... }}` as Vue syntax, even inside inline code: write
+  `<code v-pre>{{ ... }}</code>` for inline code that contains `{{`, or use a
+  code fence.
 - Plain, direct British English, matching the existing pages.
 
 ## Checks, branches and pull requests

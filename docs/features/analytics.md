@@ -34,7 +34,7 @@ Every number leaves the server as a count, a time or a duration. No analytics su
 | `lib/eventDashboard/emailReach.ts`, `EmailReachCard.tsx` | The **Emails** card (`loadEmailReachSummary`); see [Email and broadcasts](/features/email-and-broadcasts) |
 | `lib/eventDashboard/feedback.ts`, `components/event-dashboard/feedback/FeedbackDepth.tsx` | The Feedback tab's response rate, responses by day and choice counts |
 | `lib/eventGroupAnalytics.ts`, `lib/eventGroupAnalyticsMetrics.ts`, `components/event-groups/GroupAnalyticsSection.tsx` | **How the group is going** (`loadGroupAnalytics`) |
-| `app/dashboard/[orgSlug]/analytics/{layout,loading,page}.tsx` | The organisation workspace. The layout awaits `guardOrgRole(orgSlug, "ADMIN")` above the loading screen; the page checks `requireOrgRole` again |
+| `app/dashboard/[orgSlug]/analytics/{layout,loading,page}.tsx` | The organisation workspace. The layout awaits `guardOrgPermission(orgSlug, "analytics.view")` above the loading screen; the page checks `requireOrgPermission` again |
 | `lib/orgAnalytics.ts` | SQL aggregates in one REPEATABLE READ snapshot (`withAnalyticsSnapshot`, `OrgAnalyticsTimeoutError`), the default zone, tag and group options, `resolveGroupFilter`, rows and per-tab loaders |
 | `lib/orgAnalytics/filters.ts` | URL filters: lenient and strict parsing, windows, comparison windows, buckets, `orgAnalyticsHref` |
 | `lib/orgAnalytics/load.ts`, `compare.ts`, `csv.ts`, `lib/orgAnalyticsMetrics.ts` | The per-tab loader, groupers (top events, per tag, format, privacy, weekday), CSV columns, totals and suppression |
@@ -68,11 +68,13 @@ The sections, in page order, each shown only when it has something to show:
 | **Compared with your other events** | Owners and admins only. This event against the previous comparable event and the organisation's usual (median of the last 10 finished events with registrations; at least 3 needed): registrations at this point and at 30, 14, 7 and 1 days before and by the start, then going, turnout and feedback per person checked in | `loadEventComparison` |
 | **At the door** | Check-ins per time window (from quarter-hour counts) with the busiest window; desk, venue station or offline sync, each guest counted once by their latest check-in; on [per-day check-in](/features/daily-check-in) events, each day's count and guests who came on more than one day | `loadArrivalQuarters`, `loadCheckInSources`, `loadDayCheckIns`, `loadReturningGuests` |
 | **Live now** | From two hours before the start until the end: checked in against going (today's day on per-day events), check-ins in the last 15 minutes and the last hour, open list progress. Polls the [live route](#live-now-route) | `loadLiveDoor` |
-| **How the door ran** | Every check-in action, not each guest once: check-ins and undos, the busiest minute, the best five minutes as check-ins per minute, check-in desk / Yuyu app / door station / offline sync, how many team members checked guests in, and a row per day (per-day events) and per check-in list. Owners and admins also see **Who checked people in** by name (never email; stations as "Door station", deleted accounts as "Removed account"); co-organisers see only the number of people | `loadDoorOps` |
+| **How the door ran** | Every check-in action, not each guest once: check-ins and undos, the busiest minute, the best five minutes as check-ins per minute, check-in desk / Yuyu app / door station / offline sync / Machine API (check-ins recorded by an API client), how many team members checked guests in, and a row per day (per-day events) and per check-in list. Owners and admins also see **Who checked people in** by name (never email; stations as "Door station", deleted accounts as "Removed account"); co-organisers see only the number of people | `loadDoorOps` |
 | **Are you still coming?**, **Check-in lists**, **Teams** | Attendance replies against the door, with the reply rate, the median reply time and who said no but came; collected against eligible per open list; teams, solos and average team size | `loadAttendanceOutcome`, `loadCheckInLists`, `loadTeamMetrics` |
 | **What guests told you** | Choice questions counted over confirmed guests in the form's order; typed "Other" answers are one count and never leave the loader; free-text questions are left out | `loadRegistrationChoiceSummary` |
 | **Sign-ups, cancellations and the waitlist** | From the [status history](#registration-status-history): sign-ups recorded against today's registrations, sign-ups above and cancellations below the line per day, cancellations by reason and by how long before the start, waitlist promotions (automatic or by an organiser) with the median wait, approvals with the median time to decide, and after the event no-shows by how they got their place | `loadStatusHistory` |
 | **Page visits** | See [Page visits](#page-visits) | `loadEventPageVisits` |
+| **Sign-ups by speaker and sponsor links** | Visits and sign-ups from each speaker's and sponsor's [share kit](/features/share-kits) link (and guests' "I'm going" links), from the page-visit traffic sources with `utm_medium=social`. Counts only | `loadShareKitReach` (`lib/eventDashboard/shareKitReach.ts`) |
+| **Session attendance** | With [session check-in](/features/session-check-in) on: guests checked in per session list and, when personal agendas are on, how many starred the session and how many of those came. Counts only | `loadSessionAttendance` (`lib/eventDashboard/sessionAttendance.ts`) |
 | **Emails** | Emails sent, delivered of the tracked recipients, failed and skipped, and visits and sign-ups from the emails' own links, over the event's latest 500 broadcasts. Viewers who can send emails (owners and admins) also see the latest three by subject | `loadEmailReachSummary` |
 | **Registration form**, **Where people stop** | See [Registration form](#registration-form). A grouped event shows a short **Registration form** note instead, because its guests register through the group's form: owners and admins get a link to the group's page, where the [group's form](#event-group-forms) is counted | `loadEventFormFunnel`, `loadEventFieldDropOff` |
 
@@ -159,7 +161,7 @@ Rules for this section:
 
 ## Organisation analytics
 
-**Analytics** in the dashboard sidebar opens `/dashboard/:orgSlug/analytics`, for owners and admins only. The sidebar link is shown only to them. The segment layout awaits `guardOrgRole(ADMIN)` outside the loading screen, so a member gets a real redirect rather than a streamed 200, and the page calls `requireOrgRole(ADMIN)` itself. Drafts and cancelled events are always left out.
+**Analytics** in the dashboard sidebar opens `/dashboard/:orgSlug/analytics`, for holders of `analytics.view` (owners, admins and custom roles with it). The sidebar link is shown only to them. The segment layout awaits `guardOrgPermission(analytics.view)` outside the loading screen, so a member without it gets a real redirect rather than a streamed 200, and the page calls `requireOrgPermission(analytics.view)` itself. Drafts and cancelled events are always left out.
 
 ### State in the URL
 
@@ -203,7 +205,8 @@ Some filters leave series dates out, because series dates lack those attributes:
 Each tab runs only its own queries:
 
 - **Overview**: key numbers (with comparison), guests over time in day, week, month or year buckets in the chosen zone, top events.
-- **Audience**: registrations by status, who took a place (accounts, guests, group passes, children, walk-ins), new and returning, people who come back, waitlists, approval decisions, attendance confirmation answers.
+- The Overview tab also has a **Followers** card (`FollowersCard`, `loadFollowerGrowth`): following now, new in the last 30 days and new followers per month for 12 months, counted by the month people started following. Counts only ([Follow an organisation](/features/followers)).
+- **Audience**: registrations by status, who took a place (accounts, guests, group passes, children, walk-ins, and speaker tickets when there are some), new and returning, people who come back, waitlists, approval decisions, attendance confirmation answers.
 - **Timing**: registrations over time, the weekday × hour heatmap, lead time with the median, performance by start weekday.
 - **Events**: the sortable table of up to 100 events (each linking to its Analytics tab), and comparisons per tag, format and privacy.
 - **Page visits** (`TrafficCards`): the counted events' visits on the period's UTC days, plus the group pages of the groups whose events are in the period (a group booking counts once). It shows views, visitors, the share who signed up during a visit, the phone share, a chart by day, week, month or year, and where visits came from. Page visits stay in UTC days because that is how they are stored.
@@ -416,7 +419,7 @@ The events in an event group register only through the group page's form, so the
 
 - **Headline numbers**: organisations with events, and those with an event or series date in the last 30 days; events in the last 90 days; active organisers (distinct people with audited organisation actions in the last 7 and 28 days); and Yuyu app users in the last 30 days.
 - **Page visit counting**: whether it is on now, read straight from `InstanceSetting`, with a link to the switch in Settings.
-- **Features**: for 18 event features and 4 organisation-wide ones, the organisations that have used each, their share, and use in the last 90 days. The event features include **Page visits counted**: an event with at least one `EventPageDailyStat` row.
+- **Features**: for 40 event features and 23 organisation-wide ones (`lib/featureAdoption.ts`; the 2027 roadmap added most of them, from **Listed for search engines** to **AI assistants (MCP)**), the organisations that have used each, their share, and use in the last 90 days. The event features include **Page visits counted**: an event with at least one `EventPageDailyStat` row.
 
 Drafts and cancelled events are left out. See [Super admin](/features/super-admin).
 

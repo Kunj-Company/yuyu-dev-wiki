@@ -128,8 +128,14 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 | `app/actions/password-reset.ts` | Completed reset (also verifies the email, clears the MFA failure count and deletes `Session` rows) |
 | `app/actions/security.ts` | MFA enabled or disabled (revokes mobile sessions; `Session` rows are not deleted, the version check ends those web sessions and retention removes the rows later) |
 | `lib/core/accountSecurity.ts` | "Sign out everywhere" (web and mobile) |
+| `lib/core/accountDeletion.ts` | Account deletion requested by the person or started by support (see [Account deletion](/features/account-deletion)) |
+| `lib/core/accountEmail.ts` | Account email change confirmed (also retires reset, MFA setup and verification links) |
 
-`revokeAllSessionsForUser` shows the full shape: lock the `User` row `FOR UPDATE`, increment the version, delete pending MFA setup tokens and `Session` rows, mark mobile sessions revoked (`revokeUserMobileSessions`), and write `SESSIONS_REVOKED`, all in one transaction.
+Each of these also revokes the person's AI assistant connections (MCP OAuth grants and unexchanged codes, `revokeMcpGrantsForUser` in `lib/core/mcpConnections.ts`) in the same transaction, and every grant is bound to the `sessionVersion` it was made under, so a bump ends it even without that call ([MCP server](/api/mcp#connected-apps-and-revocation)).
+
+`revokeAllSessionsForUser` shows the full shape: lock the `User` row `FOR UPDATE`, increment the version, delete pending MFA setup tokens and `Session` rows, mark mobile sessions revoked (`revokeUserMobileSessions`), and write `SESSIONS_REVOKED`, all in one transaction. The credential part is `revokeUserBoundCredentials(tx, userId)`, which deletes `Session` rows, revokes mobile sessions, ends the personal calendar feed link and revokes connected AI assistants; sign out everywhere, account deletion and email change all call it, so a new kind of user-bound credential is revoked in one place.
+
+**A pending account deletion stops sign-in.** While `User.deleteScheduledAt` is set, password sign-in answers `account_deletion_pending`, but only after a correct password and second factor (the mobile login answers `INVALID_REQUEST` with the same explanation); Google sign-in redirects to `/login?error=account_deletion_pending`; and the JWT callback in `lib/auth.ts` and `issueMobileSession` refuse the account whatever the path. The **Keep my account** link in the deletion email is the way back.
 
 ### Recent authentication
 
@@ -139,8 +145,11 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 - MFA enrol, confirm and disable, replacing recovery codes, and revoking sessions (`app/actions/security.ts`)
 - membership changes (`app/actions/membership.ts`)
 - API client management (`app/actions/api-clients.ts`)
+- giving AI assistants more access: turning MCP on or adding a tool group (`lib/core/mcpSettings.ts`); allowing an assistant through OAuth needs a fresh second factor instead when the account has two-step verification (`approveMcpAuthorization` in `lib/core/mcpOAuth.ts`)
+- connecting Google Sheets or Notion, starting a sync and adding columns to one (`lib/core/integrations.ts`, `lib/core/googleSheetsConnect.ts`, `lib/core/notionIntegration.ts`)
 - creating a webhook endpoint, changing its URL or event types, rotating its secret and turning it back on (`app/actions/webhooks.ts`)
 - the venue station PIN (`app/actions/checkin-station.ts`)
+- deleting the account (`app/actions/account-deletion.ts`) and asking for an email change (`app/actions/account-email.ts`)
 
 On failure, return a clear error. Where the UI can offer a fresh sign-in, set `reauthRequired: true` on the `ActionResult` (the station PIN and webhook forms offer **Sign in again**).
 
@@ -159,7 +168,7 @@ On failure, return a clear error. Where the UI can offer a fresh sign-in, set `r
 - After 5 consecutive wrong codes the next attempt waits 1 minute, doubling per further wrong code up to 15 minutes. A count with no attempt for 24 hours starts again from zero.
 - A correct code clears the count, and so does a completed password reset.
 - Wrong codes are audited as `MFA_CHALLENGE_FAILED`, delays as `MFA_CHALLENGE_LOCKED`. The first delay of a run emails the owner a link-free notice (outbox kind `mfa-lockout-notice`).
-- Surfaces: `sign_in` (web and mobile), `super_admin_step_up`, `disable_mfa` and `regenerate_recovery_codes`. The message is "Too many incorrect codes. Try again in N minutes." The mobile login answers `RATE_LIMITED` with `Retry-After`.
+- Surfaces: `sign_in` (web and mobile), `super_admin_step_up`, `disable_mfa`, `regenerate_recovery_codes` and `delete_account`, plus `connect_assistant` for MCP. The message is "Too many incorrect codes. Try again in N minutes." The mobile login answers `RATE_LIMITED` with `Retry-After`.
 
 ### Super-admin step-up
 

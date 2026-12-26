@@ -194,7 +194,7 @@ Cover at least: signed out, wrong role, another organisation's id, invalid input
 - [ ] Sensitive change gated by `hasRecentAuthentication()` with `reauthRequired: true`
 - [ ] Replaced or cleared uploads released with `releaseUploads` after the save
 - [ ] Logic lives in `lib/core/` if any other surface (mobile API) may need it
-- [ ] `auth()` (or `requireOrgRole` / `requireSuperAdminMfa`) runs before any read of tenant data
+- [ ] `auth()` (or `requireOrgPermission` / `requireSuperAdminMfa`) runs before any read of tenant data
 - [ ] Permission checked with `lib/permissions.ts` or `lib/eventAccess.ts`; unknown and foreign ids give the same answer
 - [ ] `isActionRateLimited` with a suitable bucket and the user id as subject
 - [ ] Multi-row writes in one `$transaction`; audit written with `client: tx`

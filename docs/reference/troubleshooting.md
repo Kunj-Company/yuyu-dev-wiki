@@ -228,7 +228,21 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 
 - **Symptom:** after an upgrade, some new emails are marked `FAILED`.
 - **Cause:** the previous release's worker is still running and fails kinds it doesn't know.
-- **Fix:** don't run old and new releases side by side. List each new kind in `OUTBOX_KINDS_ADDED_AFTER_1_0` so the new release requeues those rows once. See [Add an email](/guides/add-an-email).
+- **Fix:** don't run old and new releases side by side. List each new kind in `OUTBOX_KINDS_ADDED_AFTER_1_1` (kinds added before the 1.1 release are in `OUTBOX_KINDS_ADDED_AFTER_1_0`) so the new release requeues those rows once. See [Add an email](/guides/add-an-email).
+
+### Emails have no unsubscribe link or `List-Unsubscribe` header
+
+- **Expected for essential mail:** tickets, registration status, account mail, links people asked for and a broadcast marked as an essential notice never carry one.
+- **Otherwise:** the instance has no absolute `NEXT_PUBLIC_BASE_URL` (https in production) or no `MFA_ENCRYPTION_KEY`, so the worker leaves the links out rather than linking to `localhost`. See [Email preferences](/features/email-preferences#headers-and-links).
+
+### Unsubscribe links stopped working, or opted-out guests get mail again
+
+- **Cause:** `MFA_ENCRYPTION_KEY` changed. Email keys, unsubscribe tokens and bounce suppressions all derive from it, so stored opt-outs no longer match and old links no longer decrypt. A replica with a different key behaves the same way, intermittently.
+- **Fix:** restore the previous key on every replica. Never rotate it without a re-keying plan.
+
+### The bounce mailbox records nothing
+
+- **Check, in order:** the Email page's bounce mailbox status (a failure shows as a category such as authentication, TLS or connection); that the relay keeps the VERP envelope sender (a relay that refuses it makes Yuyu fall back to the plain sender for an hour, with a warning alert, and one that rewrites it returns reports Yuyu cannot match); that the mailbox accepts plus-addressing; and that the report arrived after the mailbox was turned on (the first poll starts at the newest message). Send a test email to an address that does not exist on a domain you control, then press **Check now**. For providers that rewrite the sender, use their signed webhook instead. See [Bounces and complaints](/features/email-bounces#the-bounce-mailbox).
 
 ### Images disappeared after an upgrade
 
