@@ -12,7 +12,8 @@ An `RSVP` row is a person's registration for a one-off event (`eventId`) or a se
 | `lib/eventPlaces.ts` | `promoteWaitlistedTx` (automatic promotion, one family at a time), `notifyFamilyStatusTx`, the online share of "registration and walk-in" events |
 | `lib/childRegistration.ts`, `lib/familyUnits.ts` | Registering children: child keys, name and place checks, the form's text; families as one unit (`familyMembersTx`, `dependentChildrenTx`, `waitingFamiliesTx`) |
 | `lib/phone.ts`, `lib/phoneCountries.ts`, `lib/phoneInput.ts` | Phone validation shared by the browser and every core, the country list and the input helpers |
-| `lib/teamUnits.ts` | `takesCapacity` (defined in `lib/registrationKinds.ts`), `countConfirmedForCapacity`, `countConfirmedUnits`, `promoteOldestWaitlistedUnit` |
+| `lib/registrationKinds.ts` | `takesCapacity`, `guestRegistration` and `isIssuedTicket`: crew tickets, sponsor staff passes and speaker tickets never take a place and never go through guest flows |
+| `lib/teamUnits.ts` | `countConfirmedForCapacity`, `countConfirmedUnits`, `promoteOldestWaitlistedUnit`; re-exports `takesCapacity` |
 | `lib/transactionBusy.ts` | `CAPACITY_TRANSACTION_OPTIONS`, `REGISTRATION_BUSY_MESSAGE` |
 | `lib/core/rsvpLifecycle.ts` | `approveRsvpForUser`, `rejectRsvpForUser`, `promoteFromWaitlistForUser`, `reacceptRsvpForUser` |
 | `lib/core/rsvpAdmin.ts` | `addManualRsvpForUser`, `updateRsvpRegistrationForUser`, `deleteRsvpForUser`, `restoreRsvpForUser` |
@@ -206,7 +207,7 @@ A path that names no reason is still recorded, as `unknown`. The trigger never f
 
 ### Custom registration forms
 
-`EventRegistrationForm` → `EventRegistrationField` → `RsvpAnswer`. Form edits require owner/admin (`requireOrgRole(organisationSlug, "ADMIN")` in `app/actions/registration-form.ts`), and a grouped event can't gain its own questions. Field types are the `RegistrationFieldType` enum: `TEXT`, `TEXTAREA`, `EMAIL`, `PHONE`, `SELECT`, `MULTI_SELECT`, `RADIO`, `CHECKBOX`, `NUMBER`, `DATE`. Per-field `settings` JSON is validated by `fieldSettingsSchema` (length, number and date limits, max selections, "Other", show-only-if logic). Keys come from `generateFieldKey(label, taken)` and are never shown.
+`EventRegistrationForm` → `EventRegistrationField` → `RsvpAnswer`. Form edits require `events.manage` (`requireOrgPermission(organisationSlug, "events.manage")` in `app/actions/registration-form.ts`), and a grouped event can't gain its own questions. Field types are the `RegistrationFieldType` enum: `TEXT`, `TEXTAREA`, `EMAIL`, `PHONE`, `SELECT`, `MULTI_SELECT`, `RADIO`, `CHECKBOX`, `NUMBER`, `DATE`. Per-field `settings` JSON is validated by `fieldSettingsSchema` (length, number and date limits, max selections, "Other", show-only-if logic). Keys come from `generateFieldKey(label, taken)` and are never shown.
 
 `PHONE` answers use one country-code picker everywhere (`PhoneNumberInput`: the registration form, event-group questions and the guardian phone, organiser guest edits and feedback forms). It starts from the visitor's time zone, or India, and a number typed or pasted with `+` or `00` picks its own country. Values are stored in E.164. `isValidInternationalPhone` in `lib/phone.ts` runs in the browser and in every core: only Indian (`+91`) numbers get a format rule (10 digits starting 6–9); every other number is checked for 4 to 15 digits with a number after the calling code.
 
@@ -252,7 +253,7 @@ Guests · People pages on the server with keyset cursors (`lib/attendeeListQuery
 - **Public answers are named fields only.** Return through `publicRsvpResult`: no totals, and no ticket or team id for a signed-out guest. A new, registered and account address must get the same answer.
 - **Newcomers never jump the waitlist.** Pass `waitlistWaiting` to `decideRsvpStatus` in every new sign-up path on a limited event.
 - **Declined stays declined.** Holders can't cancel a `REJECTED` registration; only organisers remove it.
-- **Crew, staff passes and speaker tickets never count against capacity.** Spread `takesCapacity` (`{ isCrew: false, sponsorId: null, speakerId: null }`) into every count compared with `Event.capacity`, or use `countConfirmedForCapacity`.
+- **Crew, sponsor staff passes and speaker tickets never count against capacity.** Spread `takesCapacity` (`{ isCrew: false, sponsorId: null, speakerId: null }`, `lib/registrationKinds.ts`) into every count compared with `Event.capacity`, or use `countConfirmedForCapacity`. Guest flows (self-cancel, edit, remove, teams, attendance questions) refuse these issued tickets (`isIssuedTicket`).
 - **Team events count units.** Use `countConfirmedForCapacity(tx, eventId, registrationMode)`, not a raw RSVP count.
 - **Status flips are conditional.** Always `updateMany` with the expected previous status; treat zero rows as "changed by someone else".
 - **Registration needs the publication switch.** Under the lock: `PUBLISHED`, released page, not ended, cutoff not passed, not grouped. Only the organiser manual add passes `enforceOpen: false`, and it still refuses grouped events.

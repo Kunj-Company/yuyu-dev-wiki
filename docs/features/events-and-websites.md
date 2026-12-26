@@ -69,7 +69,7 @@ Readers check both flags: `resolvePublicEventAccessForUser` (public pages, the f
 
 Saving the form also clears any mobile "close sign-ups" snapshot (`registrationManuallyClosedAt` and the two `...BeforeManualClose` fields).
 
-Creating events, series, clones and cover images requires a verified email (`isUserEmailVerified`). Creation, publishing, cloning, slug changes and deletion are owner/admin only (`canCreateEvent`, `canPublishEvents`). Event slugs `g` and `i` are reserved (`isReservedEventSlug`), because `/:orgSlug/g/...` and `/:orgSlug/i/...` are the group and occurrence routes. `deleteEvent` deletes the event and writes `EVENT_DELETED` in one batch transaction, so the audit record exists exactly when the delete happened.
+Creating events, series, clones and cover images requires a verified email (`isUserEmailVerified`). Creation needs `events.create` (`canCreateEvents`), publishing `events.publish` (`canPublishEvents`), and cloning, slug changes and deletion `events.manage` (`canManageEvents`; cloning also `events.create`). Owners and admins hold all three; a [custom role](/features/custom-roles) may. Event slugs `g` and `i` are reserved (`isReservedEventSlug`), because `/:orgSlug/g/...` and `/:orgSlug/i/...` are the group and occurrence routes. `deleteEvent` deletes the event and writes `EVENT_DELETED` in one batch transaction, so the audit record exists exactly when the delete happened.
 
 ### Who can see a public page
 

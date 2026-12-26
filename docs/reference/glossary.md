@@ -7,9 +7,12 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | Term | Meaning | In code |
 | --- | --- | --- |
 | **Organisation** | The tenant. Owns events, series, assets, API clients and webhooks. Every dashboard check starts here | `Organisation` |
-| **Membership** | A user's role in an organisation: `OWNER`, `ADMIN` or `MEMBER` | `Membership`, `MembershipRole` |
+| **Membership** | A user's role in an organisation: `OWNER`, `ADMIN` or `MEMBER`, plus an optional custom role for a member | `Membership`, `MembershipRole` |
+| **Organisation permission** | One entry of the permission catalogue, such as `events.manage` or `guests.email`. Every organisation-level check names one | `lib/permissionCatalogue.ts`, `hasOrgPermission` |
+| **Custom role** | An owner-defined set of grantable catalogue permissions that a member holds on top of `org.view`. Never more than an admin | `OrganisationRole`, `Membership.customRoleId`, `lib/core/organisationRoles.ts` |
+| **Co-organiser preset** | A saved set of event grants that fills in the co-organiser invite form. Grants never link back to it | `CollaboratorPreset` |
 | **Collaborator / co-organiser** | A user with exact grants on one event or one series, without organisation-level rights | `EventCollaborator` |
-| **Grant** | One `EventPermission` value: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`. A grant never implies another | `EventPermission` |
+| **Grant** | One `EventPermission` value: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, `MANAGE_SPONSORS`, `MANAGE_VOLUNTEERS`. A grant never implies another; `events.manage` stands in for every grant and `guests.manage` for the guest grants | `EventPermission`, `ORG_PERMISSIONS_COVERING_GRANT` |
 | **Judge-only** | A collaborator whose only grant is `JUDGE`. Sees only the judging workspace | `lib/eventAccess.ts` |
 | **Reviewer-only** | A non-member whose only grants are isolated ones (`REVIEW_PROPOSALS`, perhaps with `JUDGE`). Sees only the proposal review pages and, if a judge, the judging workspace | `isReviewerOnly` in `lib/eventDashboard/capabilities.ts` |
 | **Capabilities object** | Server-computed flags that decide which dashboard controls show. Visibility only: actions re-check | `eventCapabilities`, `seriesCapabilities` in `lib/eventDashboard/capabilities.ts` |
@@ -52,13 +55,20 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | --- | --- | --- |
 | **RSVP / registration** | One person's sign-up for an event or occurrence | `RSVP` |
 | **RSVP status** | `CONFIRMED`, `WAITLISTED`, `PENDING_APPROVAL`, `REJECTED` | `RsvpStatus` |
-| **attendeeKey** | The dedupe key: `user:<id>`, `guest:<normalised email>`, or `pass:<passId>` for an event-group pass registration (a CHECK enforces the last) | `RSVP.attendeeKey`, `lib/rsvpCore.ts` |
+| **attendeeKey** | The dedupe key: `user:<id>`, `guest:<normalised email>`, `pass:<passId>` for an event-group pass registration, `child:<parentRsvpId>:<n>` for a child, `sponsor:<sponsorId>:<email>` for a sponsor staff pass, or a random `walkin:` key for a walk-in without an email (CHECKs enforce the pass and sponsor shapes) | `RSVP.attendeeKey`, `lib/rsvpCore.ts` |
 | **Registration mode** | `INDIVIDUAL` or `TEAM` | `RegistrationMode` |
 | **Unit** | On a `TEAM` event, one team or one solo registration. Capacity counts units, not people | `docs/TEAMS.md` |
 | **Solo policy** | `TEAMS_ONLY`, `SOLO_ALLOWED`, `SOLO_WITH_MATCHING` | `SoloPolicy` |
 | **Seeker** | A solo registrant listed as *looking for a team* | `TeamSeekerProfile` |
 | **Crew** | The organising team. Their confirmed tickets (`isCrew`) never count against capacity or receive attendance checks | `RSVP.isCrew`, `EventCrewMember` |
 | **Speaker ticket** | A confirmed ticket for a programme speaker (`RSVP.speakerId`, key `speaker:<id>`). Like crew, it never takes a guest place, and the guest flows refuse to cancel or edit it | `lib/core/speakerTickets.ts`, `takesCapacity` |
+| **Volunteer shift** | A time slot on the crew rota, with assignments, sign-ups and shift check-in | `CrewShift`, `CrewShiftAssignment`, `lib/core/crewShifts.ts` |
+| **Staff pass** | A confirmed ticket a sponsor names for its booth staff. Never takes a place, never goes through guest flows | `RSVP.sponsorId`, `lib/core/sponsorStaff.ts` |
+| **Issued ticket** | A crew ticket, sponsor staff pass or speaker ticket: outside capacity (`takesCapacity`) and managed only by organisers | `lib/registrationKinds.ts` |
+| **Walk-in** | A person added at the door: by pass scan in an event group, or by name (**Add walk-in**) or the door registration QR outside one | `RSVP.isWalkIn`, `RSVP.registeredAtDoor`, `Event.entryMode` |
+| **Door registration QR** | A link with a hashed key that lets guests register themselves at the venue | `EventDoorRegistration`, `lib/doorRegistrationKey.ts` |
+| **Sponsor portal** | A sponsor's private page, reached by a hashed bearer link emailed to its contacts | `EventSponsorContact`, `/sponsor/:token` |
+| **Lead** | A guest's own choice to share their name or email with a sponsor, from its booth code or their ticket | `SponsorLead`, `EventSponsor.boothCode` |
 | **Attendance confirmation** | The organiser-sent "Are you still coming?" question, answered at `/attend/:token`. Never sent automatically | `AttendanceCheck`, `AttendanceResponse` |
 | **Undo snapshot** | A short-lived server-side copy that lets an organiser undo an RSVP deletion | `RsvpDeletionUndo` |
 
@@ -72,6 +82,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Session list / room mode** | A check-in list that follows one programme session (`CheckInList.sessionId`); room mode sends each scan to the session running in a room now, chosen on the server | `lib/core/sessionCheckIn.ts` |
 | **Station** | A PIN-locked door check-in page for volunteers. It has no opening hours: it works whenever the organiser has set a PIN, and switches itself off 7 days after the event ends. One PIN entry unlocks a device for 24 hours, and a new PIN locks every device | `Event.checkInStationPinHash`, `lib/checkInStation.ts` |
 | **Offline check-in** | Desk check-in that keeps working without a connection and syncs later | `lib/offline-checkin.client.ts` |
+| **Shared badge design** | The event's badge layout on the server, used by every desk and the door station. Saved with a version check | `EventBadgeDesign`, `lib/core/badgeDesigns.ts` |
+| **Print run** | A recorded bulk badge print of up to 5,000 badges, fetched in batches of 200 by the person who started it, for 24 hours | `BadgePrint`, `BadgePrintItem`, `lib/core/badgePrints.ts` |
+| **Wallet pass** | A ticket or event-group pass in Apple Wallet or Google Wallet; live passes update themselves | `lib/wallet/`, `WalletPass` |
 | **Tear** | The live-ticket animation: the stub tears away when the attendee is checked in, driven by the SSE stream | `components/ticket/LiveTicket.tsx`, `/api/ticket/:token/events` |
 
 ## Hackathon judging
@@ -109,6 +122,8 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Mobile API** | `/api/mobile/v1`. User-identity tokens for the Yuyu apps | `MobileSession`, `lib/mobile/` |
 | **Core** | A mutation function shared by Server Actions and the mobile API | `lib/core/` |
 | **Saved view** | Named filters on a paged dashboard list. Never an access grant | `SavedView`, `SavedViewSurface` |
+| **Push device** | A browser or phone that turned notifications on, with its own muted categories. Its endpoint or token is encrypted | `PushSubscription`, `lib/core/push.ts` |
+| **Push message** | One notification for one device, delivered by the push worker outside the email outbox | `PushMessage`, `lib/push/worker.ts` |
 
 ## Operations
 

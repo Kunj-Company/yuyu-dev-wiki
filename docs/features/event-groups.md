@@ -161,22 +161,22 @@ Every surface that reads a ticket code uses one resolver, `lib/core/passScan.ts`
 
 ### Walk-in entry
 
-At an open event the host scans each pass at the door and each scan adds the person and checks them in. Settings live on the event's **Check-in** tab, for grouped events only:
+At an open event the host scans each pass at the door and each scan adds the person and checks them in. Settings live on the event's **Check-in** tab. The same settings also apply to one-off events outside a group, which add walk-ins by name instead of by pass ([On-the-spot registration](/features/walk-ins)):
 
 | Setting | Default | Who | Meaning |
 | --- | --- | --- | --- |
-| **Entry** (`entryMode`) | Registration only | Owners and admins | `REGISTRATION_ONLY`, `WALK_IN` (no online registration), or `BOTH` |
-| **Places held for walk-ins** (`walkInPlaces`) | none | Owners and admins | `BOTH` only: online registration stops at `capacity - walkInPlaces` |
-| **Door station can add walk-ins** (`stationCanAdmitWalkIns`) | off | Owners and admins | Lets the PIN station add walk-ins |
-| **Door station can add walk-ins when full** (`stationCanOverrideCapacity`) | off | Owners and admins | Lets the station override capacity, and is also what allows the station's waitlist override |
+| **Entry** (`entryMode`) | Registration only | `events.manage` | `REGISTRATION_ONLY`, `WALK_IN` (no online registration), or `BOTH` |
+| **Places held for walk-ins** (`walkInPlaces`) | none | `events.manage` | `BOTH` only: online registration stops at `capacity - walkInPlaces` |
+| **Door station can add walk-ins** (`stationCanAdmitWalkIns`) | off | `events.manage` | Lets the PIN station add walk-ins |
+| **Door station can add walk-ins when full** (`stationCanOverrideCapacity`) | off | `events.manage` | Lets the station override capacity, and is also what allows the station's waitlist override |
 
-An event outside a group is always registration only (`effectiveEntryMode`). Changes take the `Event` row lock and are audited (`EVENT_ENTRY_MODE_UPDATED`, `EVENT_STATION_WALK_INS_UPDATED`).
+Outside a group, team events stay registration only (`walkInSettingRefusal`), and an event that leaves a group goes back to the defaults. Changes take the `Event` row lock and are audited (`EVENT_ENTRY_MODE_UPDATED`, `EVENT_STATION_WALK_INS_UPDATED`).
 
-`admitWalkIn` runs in one transaction under `SELECT … FOR UPDATE` on the `Event` row: re-read the settings and resolve the code as this group's pass; an existing confirmed registration is simply checked in (so a repeat scan says "Already checked in"); otherwise walk-ins must be allowed and the event published; with room, create a `CONFIRMED` registration with `isWalkIn = true` (or confirm a waitlisted one) and check it in with `commitCheckInProjectionTx` in the same transaction; when full answer **Full: 20 of 20 places taken.** (`CAPACITY_FULL`) and write nothing. A capacity override is allowed at the desk only for registration managers (owners, admins or `MANAGE_REGISTRATIONS`, re-read under the lock) and at the station only with `stationCanOverrideCapacity`, and is audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE` in the same transaction. Webhooks and the live ticket update follow after commit; a `settings-changed` check-in rolls the whole admission back.
+`admitWalkIn` runs in one transaction under `SELECT … FOR UPDATE` on the `Event` row: re-read the settings and resolve the code as this group's pass; an existing confirmed registration is simply checked in (so a repeat scan says "Already checked in"); otherwise walk-ins must be allowed and the event published; with room, create a `CONFIRMED` registration with `isWalkIn = true` (or confirm a waitlisted one) and check it in with `commitCheckInProjectionTx` in the same transaction; when full answer **Full: 20 of 20 places taken.** (`CAPACITY_FULL`) and write nothing. A capacity override is allowed at the desk only for registration managers (`events.manage`, `guests.manage` or `MANAGE_REGISTRATIONS`, re-read under the lock by `deskManagesRegistrations`) and at the station only with `stationCanOverrideCapacity`, and is audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE` in the same transaction. Webhooks and the live ticket update follow after commit; a `settings-changed` check-in rolls the whole admission back.
 
 - **Places.** Walk-ins use any free place up to the capacity. In `BOTH`, online registration (and staff confirmations of online registrations: approve, promote, re-accept, Undo restore) stops at the online share (`lib/eventPlaces.ts`), so held places stay for the door. Automatic promotion after a cancellation (`promoteOldestWaitlistedTx`) only happens when there is a free place and, in `BOTH`, online room. `updateEvent` refuses only lowering the capacity below the confirmed places, and in `BOTH` with held places the capacity must stay above `walkInPlaces`.
 - **Undo.** Undoing a walk-in's last check-in deletes the registration inside the undo transaction (audited `EVENT_WALK_IN_REMOVED`, `registration.status_changed` with `CANCELLED`), freeing the place; outside `WALK_IN` events the freed place then moves the waitlist.
-- **Offline and mobile.** Walk-ins need a connection; offline, a pass not in the roster says so and nothing is queued. The mobile API never adds walk-ins and answers `NOT_REGISTERED`.
+- **Offline and mobile.** Walk-ins need a connection; offline, a pass not in the roster says so and nothing is queued. The mobile API never adds a pass walk-in and answers `NOT_REGISTERED`; its **Add walk-in** route (contract 1.7.0) is for one-off events outside a group.
 
 ### Organiser side of bookings
 

@@ -79,7 +79,7 @@ It is spread into `countConfirmedForCapacity`, `countConfirmedUnits`, `reserveRs
 
 ### Permissions
 
-Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (owner/admin or `MANAGE_REGISTRATIONS`). Photo uploads use the `upload` bucket per user and per address. Actions are audited by the action after the core call: `EVENT_CREW_MEMBER_ADDED`, `_UPDATED` (edits and show/hide), `_MOVED` (reordering), `_REMOVED`, `EVENT_CREW_PHOTO_UPLOADED`, and `EVENT_CREW_LINK_CREATED`, `_ROTATED`, `_DISABLED` for the join link. Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
+Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (`events.manage` / `guests.manage` or `MANAGE_REGISTRATIONS`). Photo uploads use the `upload` bucket per user and per address. Actions are audited by the action after the core call: `EVENT_CREW_MEMBER_ADDED`, `_UPDATED` (edits and show/hide), `_MOVED` (reordering), `_REMOVED`, `EVENT_CREW_PHOTO_UPLOADED`, and `EVENT_CREW_LINK_CREATED`, `_ROTATED`, `_DISABLED` for the join link. Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
 
 ### Public section
 
@@ -136,3 +136,4 @@ npx playwright test tests/e2e/crew.spec.ts tests/e2e/crew-smoke.spec.ts
 - [Registration and RSVP](/features/registration-and-rsvp) for the capacity lock
 - [Tickets and check-in](/features/tickets-and-check-in): crew check in like anyone else
 - [Teams](/features/teams)
+- [Volunteer shifts](/features/volunteer-shifts): planning who on the crew works when, and shift check-in

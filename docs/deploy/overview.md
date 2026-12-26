@@ -52,7 +52,7 @@ Points that shape the deployment:
 - There is no worker container. Every app process runs its own outbox worker once a minute. See [Background jobs](/architecture/background-jobs).
 - The container listens on port 3000. Keep it private and expose it only through the proxy.
 - The migrator is a separate image (the `migrator` Dockerfile target). It holds production dependencies only, runs as uid 1000, runs `prisma migrate deploy`, and carries two check scripts and the one-off `clear-invalid-upload-urls.mjs`. The app image has no Prisma CLI. Both images start from `node:22-alpine` pinned by digest.
-- Each app process needs outbound access to PostgreSQL, Redis, storage, SMTP, the alert webhook (HTTPS 443), organisation webhook receivers (443 and 8443), and the Google endpoints when Google sign-in is used.
+- Each app process needs outbound access to PostgreSQL, Redis, storage, SMTP, the alert webhook (HTTPS 443), organisation webhook receivers (443 and 8443), and the Google endpoints when Google sign-in is used. Live wallet pass updates need HTTPS to `api.push.apple.com`, `oauth2.googleapis.com` and `walletobjects.googleapis.com`; push notifications need HTTPS to the browsers' push services and, for the apps, `fcm.googleapis.com`, `oauth2.googleapis.com` and `api.push.apple.com` (or `api.sandbox.push.apple.com`). All on 443, and only once a super admin turns them on.
 - More than one app replica is supported only when all replicas share one `REDIS_URL`.
 
 ## Order of operations

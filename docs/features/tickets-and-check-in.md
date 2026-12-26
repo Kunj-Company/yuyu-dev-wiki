@@ -78,9 +78,11 @@ What the desk also does, each covered on its own page:
 - **Main-entry note.** At an activity in a group, a small **Not checked in at main entry today** note on the confirm dialog and result panel; it never blocks entry.
 - **Check in all.** For a pass registration the confirm window lists **Also in this booking**, and `checkInBookingForUser` checks in each confirmed companion through the ordinary commit (never an override).
 - **Walk-ins.** At a grouped event that takes walk-ins, `previewWalkIn` / `admitWalkIn` add and check in a pass holder under the `Event` row lock. Only registration managers can override a full event.
+- **Add walk-in.** At a one-off event outside a group that takes walk-ins, **Add walk-in** registers, confirms and checks in someone by name, optional email and the Ask at the door questions (`addWalkInForUser`), under the same lock and override rule.
+- **Crew shifts.** At an event with volunteer shifts, a **Crew shifts** tab (`?mode=shifts`) checks crew in and out of their current shift; it never changes entry check-in.
 - **Event day.** On a per-day event the desk picks the day (`?day=`), and results, counts, Recent and Undo are per day.
 
-The first four are in [Event groups](/features/event-groups); the last in [Per-day check-in](/features/daily-check-in).
+The first four are in [Event groups](/features/event-groups); **Add walk-in** in [On-the-spot registration](/features/walk-ins); crew shifts in [Volunteer shifts](/features/volunteer-shifts); the last in [Per-day check-in](/features/daily-check-in).
 
 ### Fast scan mode
 
@@ -136,7 +138,7 @@ The roster also says whether the event is grouped (`isGrouped`) and takes walk-i
 
 `/:orgSlug/:eventSlug/check-in` lets volunteers without an account check people in.
 
-- **Managing the PIN.** `createOrRotateCheckInStation`, `revealCheckInStationPin` and `disableCheckInStation` need organisation owner or admin (`requireOrgRole(..., "ADMIN")`) and a recent sign-in (`hasRecentAuthentication`). PINs are 8 digits from `crypto.randomInt`, stored as a bcrypt hash (`checkInStationPinHash`) plus an AES-256-GCM copy (`checkInStationPinEncrypted`, `v2` format with a domain-separated key) so admins can reveal it. `normalizeStationPin` accepts ASCII, Arabic-Indic, Extended Arabic-Indic and Devanagari digits and keeps the first eight.
+- **Managing the PIN.** `createOrRotateCheckInStation`, `revealCheckInStationPin` and `disableCheckInStation` need `events.manage` (`requireOrgPermission(..., "events.manage")`) and a recent sign-in (`hasRecentAuthentication`). PINs are 8 digits from `crypto.randomInt`, stored as a bcrypt hash (`checkInStationPinHash`) plus an AES-256-GCM copy (`checkInStationPinEncrypted`, `v2` format with a domain-separated key) so admins can reveal it. `normalizeStationPin` accepts ASCII, Arabic-Indic, Extended Arabic-Indic and Devanagari digits and keeps the first eight.
 - **When it works.** There are no opening hours: the PIN works whenever the station is on. A station switches itself off 7 days after the event ends (`STATION_AUTO_OFF_AFTER_END_MS`, `isStationExpired`) While it is off this way, a new PIN can't be set (`STATION_EXPIRED_MESSAGE`), though an admin can still turn the station off to delete the stored PIN. Because the check is derived from the end date on every request, moving the end date later switches the station back on by itself, with the same PIN, until 7 days after the new end.
 - **Unlock.** `POST /api/check-in/station` with `action: "unlock"` sets an HMAC-signed proof cookie (`yuyu.check-in-station.v2`, `SameSite=Strict`, 24 hours) bound to event id, `checkInStationSecretVersion` and expiry. Rotating or disabling bumps the version and invalidates every proof. Successful unlocks are audited as `CHECK_IN_STATION_UNLOCKED` (event and organisation only).
 - **Wrong-PIN limits.** Unlock attempts are rate limited per address (`checkinStationUnlockIp`, `checkinStationPin`), and wrong PINs count against two caps for the current PIN version (`checkinStationPinFailures`, `checkinStationPinIpFailures`; sizes in `lib/rateLimit.ts`). Each attempt is reserved atomically before bcrypt and given back when the PIN is right, so parallel guesses can't overshoot. When the cap is reached the station refuses to unlock for up to an hour. Devices that are already unlocked keep working, and **setting a new PIN reopens it at once**. The lock is audited (`CHECK_IN_STATION_PIN_LOCKED` with the version), raises an operations alert, and the Check-in tab says to change the PIN. A 429 carries `Retry-After: 60` and `Cache-Control: no-store`.
@@ -156,7 +158,7 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 
 ### Badge printing
 
-`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Designs are stored in the browser per event; the QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
+`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Each desk keeps a working copy of the design in its browser, and **Save for all desks** makes it the event's shared design (`EventBadgeDesign`), which every desk and the PIN door station print with. **Print badges in bulk** prints filtered print runs of up to 5,000 badges. Both are on [Badges & bulk printing](/features/badges). The QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
 
 ### Door analytics
 
@@ -226,6 +228,7 @@ Release testing should exercise the live tear with and without Redis and behind 
 
 - [FEATURES.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/FEATURES.md) (tickets and check-in), [SECURITY.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/SECURITY.md) and [TESTING.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/TESTING.md)
 - [Per-day check-in](/features/daily-check-in) and [Event groups](/features/event-groups) (pass scanning, walk-ins, Check in all)
+- [On-the-spot registration](/features/walk-ins), [Badges & bulk printing](/features/badges), [Wallet passes](/features/wallet-passes), [Volunteer shifts](/features/volunteer-shifts)
 - [Realtime](/architecture/realtime) for the SSE and Redis details
 - [Permissions](/architecture/permissions) for `CHECK_IN` and `EDIT_DETAILS`
 - [Registration and RSVP](/features/registration-and-rsvp), [Crew](/features/crew)

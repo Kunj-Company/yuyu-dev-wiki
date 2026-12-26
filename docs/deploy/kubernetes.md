@@ -263,7 +263,7 @@ networkPolicy:
             kubernetes.io/metadata.name: ingress-nginx
 ```
 
-Without the chart's policy, under a default-deny egress policy of your own, allow app pods to reach PostgreSQL, Redis, object storage, the SMTP relay (typically TCP 465 or 587), `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS when Google sign-in is enabled, the alert webhook host (HTTPS 443), organisation webhook receivers (443 and 8443), and DNS.
+Without the chart's policy, under a default-deny egress policy of your own, allow app pods to reach PostgreSQL, Redis, object storage, the SMTP relay (typically TCP 465 or 587), `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS when Google sign-in is enabled, the alert webhook host (HTTPS 443), organisation webhook receivers (443 and 8443), the Apple, Google and browser push services when [wallet live updates](/features/wallet-passes#operating-it) or [push notifications](/features/push-notifications) are on (HTTPS 443), and DNS.
 
 ## Upgrade
 

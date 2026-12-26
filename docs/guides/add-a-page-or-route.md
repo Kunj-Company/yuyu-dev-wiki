@@ -39,13 +39,13 @@ These are pinned by `tests/unit/proxy-matcher.test.ts`, `proxy-methods.test.ts`,
 | Guard | Allows |
 | --- | --- |
 | `guardOrgDashboard(orgSlug)` | Members, or event/series collaborators |
-| `guardOrgRole(orgSlug, minRole)` | Membership at `minRole` or above |
+| `guardOrgPermission(orgSlug, permission)` | A membership holding the organisation permission (or one of several), custom roles included |
 | `guardEventDashboard(orgSlug, eventId)` | The event belongs to the organisation and the viewer may open its dashboard (a `JUDGE`-only grant counts) |
-| `guardEventPermission(orgSlug, eventId, permission)` | Organisation `OWNER`/`ADMIN`, or that exact `EventPermission` grant |
+| `guardEventPermission(orgSlug, eventId, permission)` | Organisation permissions that cover the grant (`events.manage`, or `guests.manage` for the guest grants), or that exact `EventPermission` grant |
 | `guardSeriesDashboard(orgSlug, seriesId)` | Same as event dashboard, for a series |
-| `guardWebhookEndpoint(orgSlug, endpointId)` | Organisation admin, endpoint belongs to the organisation |
+| `guardWebhookEndpoint(orgSlug, endpointId)` | `webhooks.manage`, endpoint belongs to the organisation |
 
-Unknown and foreign event, series and endpoint ids become `notFound()`. An unknown organisation or a missing membership redirects to `/dashboard`, and a role below `minRole` redirects to `/dashboard/:orgSlug` (`requireOrgRole` in `lib/permissions.ts`).
+Unknown and foreign event, series and endpoint ids become `notFound()`. An unknown organisation or a missing membership redirects to `/dashboard`, and a membership without the permission redirects to `/dashboard/:orgSlug` (`requireOrgPermission` in `lib/permissions.ts`).
 
 **Put the guard in a layout if the segment has a `loading.tsx`.** A `loading.tsx` is a Suspense boundary around its page but not its own layout. Once its fallback streams, the status is a fixed 200, so a `notFound()` inside the page becomes a "200 with not-found UI". Real example, `app/dashboard/[orgSlug]/event/[eventId]/check-in/layout.tsx`:
 
@@ -66,7 +66,7 @@ export default async function CheckInGuardLayout({
 }
 ```
 
-**Keep the page's own check as well** (defence in depth). The check-in page still calls `requireOrgDashboardAccess(orgSlug)` and scopes the event query with `organisationId: organisation.id`. The webhook endpoint page calls `requireOrgRole(orgSlug, "ADMIN")` and then `getWebhookEndpointDetail(organisation.id, endpointId)`, returning `notFound()` when that is null.
+**Keep the page's own check as well** (defence in depth). The check-in page still calls `requireOrgDashboardAccess(orgSlug)` and scopes the event query with `organisationId: organisation.id`. The webhook endpoint page calls `requireOrgPermission(orgSlug, "webhooks.manage")` and then `getWebhookEndpointDetail(organisation.id, endpointId)`, returning `notFound()` when that is null.
 
 **Register the boundary.** `tests/unit/dashboard-loading-boundaries.test.ts` pins every `loading.tsx` under `app/`, the layout and guard that protect it, and the files it wraps. If you add a `loading.tsx`, or a page or layout under one, add an entry:
 

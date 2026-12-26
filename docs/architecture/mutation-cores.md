@@ -38,7 +38,14 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 | `groupPasses.ts` | Public group page, booking passes (`bookGroupPasses`), lost-pass and manage-link flows, pass view and print pages |
 | `passScan.ts` | `resolvePassScanCode`: one resolver for pass QR codes at the desk, mobile API, station, lists, offline roster and badges |
 | `passMainEntry.ts`, `mainEntryNote.ts` | "Activities need main entry" under a pass lock; the "Not checked in at main entry today" note |
-| `walkInEntry.ts`, `walkInSettings.ts` | Walk-in preview and admission under the `Event` row lock; entry mode and door-station walk-in switches |
+| `walkInEntry.ts`, `walkInSettings.ts` | Pass walk-in preview and admission under the `Event` row lock; entry mode, door-station walk-in switches and the door registration QR |
+| `standaloneWalkIns.ts`, `standaloneWalkInsDesk.ts` | **Add walk-in** at the desk, the station and the app, and the public door registration form, for one-off events outside a group ([On-the-spot registration](/features/walk-ins)) |
+| `badgeDesigns.ts`, `badgePrints.ts` | The shared badge design (version-checked saves) and bulk badge print runs ([Badges](/features/badges)) |
+| `crewShifts.ts` | Volunteer shifts: board, assignments, shift check-in, hours, crew sign-up, shift emails ([Volunteer shifts](/features/volunteer-shifts)) |
+| `sponsorPortal.ts`, `sponsorPortalPublic.ts`, `sponsorStaff.ts`, `sponsorLeads.ts`, `sponsorReport.ts` | The sponsor portal: organiser side, the portal link side, staff passes, leads, the report ([Sponsor portal](/features/sponsor-portal)) |
+| `organisationRoles.ts` | Custom roles, role assignment and co-organiser presets ([Custom roles](/features/custom-roles)) |
+| `organisationWallet.ts`, `walletSettings.ts` | The organisation's wallet passes switch and the instance wallet credentials ([Wallet passes](/features/wallet-passes)) |
+| `push.ts`, `pushSettings.ts` | Push devices, **Send push**, and the instance push channels ([Push notifications](/features/push-notifications)) |
 | `groupPersonalData.ts` | Removing minors' and guardians' details and group answers after a group ends |
 | `accountProfile.ts`, `accountSecurity.ts` | Profile updates; "sign out everywhere" |
 | `calendarFeeds.ts` | The personal calendar feed link: make, replace, turn off, and revoke inside account recovery |
