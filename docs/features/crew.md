@@ -8,7 +8,7 @@ The event crew is the team running a one-off event: volunteers, hosts, staff. A 
 | --- | --- |
 | `lib/core/crew.ts` | Schemas (`crewProfileSchema`, `organiserCrewSchema`), `addCrewMemberTx`, `addCrewMemberAsOrganiser`, `updateCrewMemberAsOrganiser`, `setCrewMemberVisibility`, `removeCrewMember`, `moveCrewMember`, join link (`setCrewJoinLink`, `loadCrewJoinPage`, `joinCrewWithLink`), `listCrewForOrganiser`, `listPublicCrew`, `summariseFoodPreferences` |
 | `app/actions/crew.ts` | Organiser actions behind a shared `gate` (session, rate limit, `resolveOrganiserEvent`), photo uploads, the public `joinCrew` |
-| `lib/teamUnits.ts` | `takesCapacity = { isCrew: false }`, spread into every capacity count |
+| `lib/registrationKinds.ts` | `takesCapacity = { isCrew: false, sponsorId: null, speakerId: null }`, spread into every capacity count (re-exported by `lib/teamUnits.ts`) |
 | `app/actions/event-website.ts` | `showCrewSection` (turns on the public `CREW` section) |
 | `app/crew/[token]/page.tsx` | Public sign-up page for the crew link |
 | `components/crew/*` | Guests → Crew UI and the public crew cards |
@@ -59,12 +59,14 @@ Because registrations match people by account **and** email, a person on the cre
 ### Capacity
 
 ```ts
-// lib/teamUnits.ts
+// lib/registrationKinds.ts
 /**
  * Spread into every RSVP count compared with a capacity: crew tickets
- * (docs/CREW.md) count in headcounts but never take an attendee place.
+ * (docs/CREW.md), sponsor staff passes (docs/SPONSOR_PORTAL.md) and speaker
+ * tickets (docs/SPEAKER_PORTAL.md) count in headcounts but never take an
+ * attendee place.
  */
-export const takesCapacity = { isCrew: false } as const satisfies Prisma.RSVPWhereInput;
+export const takesCapacity = { isCrew: false, sponsorId: null, speakerId: null } as const satisfies Prisma.RSVPWhereInput;
 ```
 
 It is spread into `countConfirmedForCapacity`, `countConfirmedUnits`, `reserveRsvp`, `confirmRsvpWithinCapacity` and `hasCapacityToRestoreConfirmedRsvp`. An event with capacity 1 and two crew still confirms one attendee before waitlisting the next.
@@ -77,7 +79,7 @@ It is spread into `countConfirmedForCapacity`, `countConfirmedUnits`, `reserveRs
 
 ### Permissions
 
-Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (owner/admin or `MANAGE_REGISTRATIONS`). Photo uploads use the `upload` bucket per user and per address. Actions are audited by the action after the core call: `EVENT_CREW_MEMBER_ADDED`, `_UPDATED` (edits and show/hide), `_MOVED` (reordering), `_REMOVED`, `EVENT_CREW_PHOTO_UPLOADED`, and `EVENT_CREW_LINK_CREATED`, `_ROTATED`, `_DISABLED` for the join link. Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
+Every organiser action goes through `gate` in `app/actions/crew.ts`: signed in, the `action` rate-limit bucket, then `resolveOrganiserEvent` (`events.manage` / `guests.manage` or `MANAGE_REGISTRATIONS`). Photo uploads use the `upload` bucket per user and per address. Actions are audited by the action after the core call: `EVENT_CREW_MEMBER_ADDED`, `_UPDATED` (edits and show/hide), `_MOVED` (reordering), `_REMOVED`, `EVENT_CREW_PHOTO_UPLOADED`, and `EVENT_CREW_LINK_CREATED`, `_ROTATED`, `_DISABLED` for the join link. Every core re-scopes the member or link by `eventId` and `organisationId`, so another tenant's ids are "not found". `showCrewSection` needs `EDIT_DETAILS`.
 
 ### Public section
 
@@ -134,3 +136,4 @@ npx playwright test tests/e2e/crew.spec.ts tests/e2e/crew-smoke.spec.ts
 - [Registration and RSVP](/features/registration-and-rsvp) for the capacity lock
 - [Tickets and check-in](/features/tickets-and-check-in): crew check in like anyone else
 - [Teams](/features/teams)
+- [Volunteer shifts](/features/volunteer-shifts): planning who on the crew works when, and shift check-in

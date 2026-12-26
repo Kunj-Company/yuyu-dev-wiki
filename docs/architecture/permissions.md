@@ -1,12 +1,14 @@
 # Permissions
 
-`Organisation` is Yuyu's tenant boundary. Access is decided on the server from three inputs: the user's `Membership` role in the organisation (`OWNER`, `ADMIN`, `MEMBER`), any `EventCollaborator` grant they hold on one event or series (exact `EventPermission` values), and, separately, the instance-wide super-admin identity. This page lists the helper functions you call to enforce that, says when to use each, explains how the dashboard's capability object keeps the UI in step with the server, and how grants and invites follow changes to membership. The full control-by-control matrix lives in the handbook's `docs/PERMISSIONS.md`.
+`Organisation` is Yuyu's tenant boundary. Access is decided on the server from three inputs: the **organisation permissions** a `Membership` holds (its built-in role, `OWNER`, `ADMIN` or `MEMBER`, plus any [custom role](/features/custom-roles), resolved through the permission catalogue in `lib/permissionCatalogue.ts`), any `EventCollaborator` grant the user holds on one event or series (exact `EventPermission` values), and, separately, the instance-wide super-admin identity. This page lists the helper functions you call to enforce that, says when to use each, explains how the dashboard's capability object keeps the UI in step with the server, and how grants and invites follow changes to membership. The full control-by-control matrix lives in the handbook's `docs/PERMISSIONS.md`.
 
 ## Key files
 
 | Path | Role |
 | --- | --- |
-| `lib/permissions.ts` | Organisation roles, role predicates, page-style `require*` guards, super-admin |
+| `lib/permissionCatalogue.ts` | The organisation permission catalogue, built-in role sets, `orgPermissionsFor`, `hasOrgPermission`, `ORG_PERMISSIONS_COVERING_GRANT` ([Custom roles](/features/custom-roles)) |
+| `lib/permissions.ts` | `getMembership` (with the custom role), permission wrappers, page-style `require*` guards, super-admin |
+| `lib/core/organisationRoles.ts`, `lib/organisationRoleRules.ts` | Custom roles, role assignment and co-organiser presets |
 | `lib/eventAccess.ts` | Per-event and per-series grant checks |
 | `lib/dashboardGuards.ts` | `cache()`d guards awaited by dashboard layouts (real 404s) |
 | `lib/eventDashboard/capabilities.ts` | `eventCapabilities` and `seriesCapabilities`: what the dashboard shows |
@@ -25,45 +27,48 @@
 
 | Who | Can do |
 | --- | --- |
-| `OWNER` | Everything in the organisation, plus members (`canManageMembers`), deleting the organisation (`canDeleteOrg`) and API clients |
-| `ADMIN` | Everything event-related: create, edit, publish, emails, feedback, reports, collaborators, webhooks |
-| `MEMBER` | Opens every event dashboard read-only; sees attendee data (guest lists, numbers, names) and acts on an event only through a grant |
-| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only `JUDGE`. A member who also holds a grant gets the grant |
+| `OWNER` | Every catalogue permission, including the owner-only ones: `members.roles` (roles and custom roles), `api.manage`, `mcp.manage`, `org.retention`, `org.delete` |
+| `ADMIN` | Every permission except the owner-only ones: events (`events.create`, `events.manage`, `events.publish`, `events.collaborators`), guests, emails, exports, analytics, inviting and removing members, webhooks, email templates, integrations |
+| `MEMBER` | `org.view`: opens every event dashboard read-only, and acts on an event only through a grant or a custom role |
+| `MEMBER` with a custom role | `org.view` plus the role's grantable permissions. A custom role can never include an owner-only permission, `events.collaborators` or `integrations.manage`, so it never reaches more than an admin ([Custom roles](/features/custom-roles)) |
+| Collaborator | Only the exact grants on one event or series: `EDIT_DETAILS`, `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS`, `CHECK_IN`, `PUBLISH_AND_SCHEDULE`, and the event-only, web-only `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, `MANAGE_SPONSORS` ([Sponsor portal](/features/sponsor-portal)) and `MANAGE_VOLUNTEERS` ([Volunteer shifts](/features/volunteer-shifts)). A member who also holds a grant gets the grant |
 | Super-admin | Instance area only: verified email equal to `SUPER_ADMIN_EMAIL`, plus a TOTP step-up ([Auth and sessions](/architecture/auth-and-sessions#super-admin-step-up)) |
 
-A grant never implies another, and no grant reaches organisation-level operations (publishing, the Details form, emails, short links, collaborators, event groups and so on).
+A grant never implies another, and no grant reaches organisation-level operations (publishing, the Details form, emails, short links, collaborators, event groups and so on). In the other direction, organisation permissions stand in for grants on every event and series (`ORG_PERMISSIONS_COVERING_GRANT`): `events.manage` covers every grant, and `guests.manage` covers `MANAGE_REGISTRATIONS`, `MANAGE_INVITATIONS` and `CHECK_IN`. The guest CSV downloads are not covered: they need `exports.attendees`, or the real `MANAGE_REGISTRATIONS` grant on that event (`canExportEventGuests`).
 
 Some grants reach further than their name suggests, so grant them with care:
 
 - **`CHECK_IN` reads the whole guest list.** Desk search covers every registration (any status, including pending and declined), and the offline roster holds every confirmed, waitlisted and pending registration with its registration answers. Roster rows carry `ticketTokenHash` and `passScanCodeHash`. The web offline desk (roster v5) receives no raw ticket or pass codes; the mobile roster still carries the raw values, deprecated since mobile contract 1.4.0. `CHECK_IN` also covers **Check in all** for one event-group booking (`checkInBookingForUser`) and adding walk-ins while there is room (`admitWalkInForUser`).
-- **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** owner/admin or `MANAGE_REGISTRATIONS` on the event. `admitWalkIn` (`lib/core/walkInEntry.ts`) re-reads the role and grant under the `Event` row lock, so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`.
+- **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** `MANAGE_REGISTRATIONS` on the event (or `events.manage` / `guests.manage`). `admitWalkIn` (`lib/core/walkInEntry.ts`) and `addStandaloneWalkIn` (`lib/core/standaloneWalkIns.ts`) re-read the permissions and grant under the `Event` row lock (`deskManagesRegistrations`), so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`. See [On-the-spot registration](/features/walk-ins).
 - **Per-day check-in** (**Separate check-in for each day** and **New day starts at**) is an `EDIT_DETAILS` setting (`setDailyCheckInForUser` in `lib/core/checkInDays.ts`, under the `Event` row lock, audited as `EVENT_DAILY_CHECK_IN_UPDATED`).
-- **Walk-in entry mode, places held for walk-ins and the door-station walk-in switches** change who can register and how many places are free, so they are owner/admin only (`setEntryModeForUser` and `setStationWalkInsForUser` in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
-- **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents` (`app/actions/event-groups.ts`), and so do a group's short link create and regenerate (`createEventGroupShortLink`, `regenerateEventGroupShortLink` in `app/actions/shortLink.ts`, `action` rate limit, audited).
+- **Walk-in entry mode, places held for walk-ins, the door-station walk-in switches and the door registration QR** change who can register and how many places are free, so they need `events.manage` (`setEntryModeForUser`, `setStationWalkInsForUser`, `createDoorLinkForUser` and friends in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
+- **`MANAGE_VOLUNTEERS` reads crew contact details.** A volunteer coordinator sees crew names, emails and crew roles on the shift board and in the hours CSV, but cannot add, edit or remove crew (`MANAGE_REGISTRATIONS`).
+- **`MANAGE_SPONSORS` covers staff passes.** It sets each sponsor's staff pass limit and removes passes (which cancels those tickets); `MANAGE_REGISTRATIONS` does not, and Guests · People refuses to edit or remove them.
+- **Event groups** (create, edit, publish, questions, remove personal details) need `canManageEvents`, which is `events.manage` (`app/actions/event-groups.ts`), and so do a group's short link create and regenerate (`createEventGroupShortLink`, `regenerateEventGroupShortLink` in `app/actions/shortLink.ts`, `action` rate limit, audited).
 
-### Organisation helpers (`lib/permissions.ts`)
+### Organisation helpers (`lib/permissions.ts`, `lib/permissionCatalogue.ts`)
+
+Every organisation-level check names one catalogue permission. There is no role-rank helper: `hasRoleAtLeast`, `isOrgAdmin`, `requireOrgRole`, `guardOrgRole` and `canCreateEvent` are gone, and `tests/unit/permission-catalogue.test.ts` fails on a new direct role comparison that enforces access.
 
 | Function | Signature | Use it when |
 | --- | --- | --- |
-| `getMembership` | `(userId: string, organisationId: string) => Promise<Membership \| null>` | You already have the organisation id and need the role. The usual first step in a Server Action or core |
-| `hasRoleAtLeast` | `(role: MembershipRole, min: MembershipRole) => boolean` | Rank comparison: `MEMBER < ADMIN < OWNER` |
-| `isOrgAdmin` | `(role: MembershipRole) => boolean` | `OWNER` or `ADMIN` |
-| `canManageEvents` | `(m: Membership \| null) => boolean` | Owner/admin event operations (broadcasts, attendance confirmation, details) |
-| `canPublishEvents` | `(m: Membership \| null) => boolean` | Publishing; same rule as `canManageEvents` |
-| `canManageWebhooks` | `(m: Membership \| null) => boolean` | Webhook endpoints, secrets, tests, delivery log |
-| `canManageMembers`, `canDeleteOrg` | `(m: Membership \| null) => boolean` | Owner-only operations |
+| `getMembership` | `(userId: string, organisationId: string) => Promise<OrgMembership \| null>` | You already have the organisation id. Loads the membership **with** its custom role (`CUSTOM_ROLE_GRANT_SELECT`), read from the database on every request. The usual first step in a Server Action or core |
+| `hasOrgPermission` | `(membership, permission: OrgPermission) => boolean` | The check. No membership holds nothing |
+| `hasAnyOrgPermission` | `(membership, permissions: readonly OrgPermission[]) => boolean` | Any-of checks |
+| `orgPermissionsFor` | `(membership) => ReadonlySet<OrgPermission>` | The full set, for capability objects and diffs |
+| `orgPermissionsCoverGrant` | `(held, grant: EventPermission) => boolean` | Whether organisation permissions stand in for a co-organiser grant |
+| `membershipsHoldingWhere` | `(organisationId, permission) => Prisma.MembershipWhereInput` | The same rule as a query filter over many members |
+| `canManageEvents`, `canCreateEvents`, `canPublishEvents`, `canManageWebhooks`, `canManageEmailTemplates`, `canManageIntegrations`, `canManageMembers`, `canManageApiAccess`, `canManageRetention`, `canDeleteOrg` | `(m: OrgMembership \| null) => boolean` | One-line wrappers for `events.manage`, `events.create`, `events.publish`, `webhooks.manage`, `emailTemplates.manage`, `integrations.manage`, `members.roles`, `api.manage`, `org.retention`, `org.delete` |
 | `isUserEmailVerified` | `(userId: string) => Promise<boolean>` | Mutation gates that need a verified inbox. It reads the database because the JWT can be stale |
 | `requireAuth` | `() => Promise<Session & { user: { id: string } }>` | Pages and actions that need a signed-in user. Redirects to `/login` |
-| `requireOrgRole` | `(orgSlug: string, minRole: MembershipRole) => Promise<OrgAccessContext>` | Pages (and some actions) that need a minimum role. Redirects to `/dashboard` (no organisation or membership) or `/dashboard/:orgSlug` (role too low) |
-| `requireOrgMembership` | `(orgSlug: string) => Promise<OrgAccessContext>` | `requireOrgRole(orgSlug, "MEMBER")` |
-| `requireOrgDashboardAccess` | `(orgSlug: string) => Promise<… & { membership: Membership \| null; isCollaborator: boolean }>` | Organisation dashboard pages that collaborators may also open |
+| `requireOrgPermission` | `(orgSlug: string, permissions: OrgPermission \| readonly OrgPermission[]) => Promise<OrgAccessContext>` | Pages (and some actions) that need at least one of the permissions. Redirects to `/dashboard` (no organisation or membership) or `/dashboard/:orgSlug` (permission missing) |
+| `requireOrgMembership` | `(orgSlug: string) => Promise<OrgAccessContext>` | `requireOrgPermission(orgSlug, "org.view")` |
+| `requireOrgDashboardAccess` | `(orgSlug: string) => Promise<… & { membership: OrgMembership \| null; isCollaborator: boolean }>` | Organisation dashboard pages that collaborators may also open |
 | `requireSuperAdmin`, `requireSuperAdminMfa` | `() => Promise<Session & …>` | Super-admin pages and actions. Unauthorised users get `notFound()` |
 | `superAdminEmailFor` | `(userId: string) => Promise<string \| null>` | Checking super-admin identity without the MFA step |
 
-`canCreateEvent` is deprecated; use `canManageEvents`.
-
 ::: tip Redirect or return?
-The `require*` helpers call `redirect()` or `notFound()`, which suits pages. In Server Actions and cores, prefer resolving the organisation yourself, calling `getMembership` and returning a UI-safe `ActionResult` error. `requireBroadcastContext` in `lib/core/broadcasts.ts` shows this: unknown organisation gives "Organisation not found.", no `canManageEvents` gives "You do not have permission to email attendees.", and an event outside the organisation gives "Event not found.".
+The `require*` helpers call `redirect()` or `notFound()`, which suits pages. In Server Actions and cores, prefer resolving the organisation yourself, calling `getMembership` and `hasOrgPermission`, and returning a UI-safe `ActionResult` error. `requireBroadcastContext` in `lib/core/broadcasts.ts` shows this: unknown organisation gives "Organisation not found.", no `guests.email` gives "You do not have permission to email attendees.", and an event outside the organisation gives "Event not found.".
 :::
 
 ### Event and series helpers (`lib/eventAccess.ts`)
@@ -78,7 +83,7 @@ export async function canAccessEvent(params: {
 })
 ```
 
-- **`canAccessEvent`** returns `false` unless exactly one of `eventId` or `eventSeriesId` is given and the target belongs to `organisationId`. Owners and admins pass. Anyone else needs a collaborator row on that exact target whose `permissions` include `permission`. Use it for every grant-gated operation (`CHECK_IN` in `lib/core/checkin.ts`, `EDIT_DETAILS` for page content, `PUBLISH_AND_SCHEDULE` for the programme, `MANAGE_INVITATIONS` for invites).
+- **`canAccessEvent`** returns `false` unless exactly one of `eventId` or `eventSeriesId` is given and the target belongs to `organisationId`. A membership whose permissions cover the grant passes (`events.manage` for every grant, `guests.manage` for the guest grants). Anyone else needs a collaborator row on that exact target whose `permissions` include `permission`. Use it for every grant-gated operation (`CHECK_IN` in `lib/core/checkin.ts`, `EDIT_DETAILS` for page content, `PUBLISH_AND_SCHEDULE` for the programme, `MANAGE_INVITATIONS` for invites).
 - **`canViewEventDashboard({ userId, organisationId, eventId? | eventSeriesId? })`** checks for any membership, or any grant on the target. Use it for opening a dashboard, not for acting.
 - **`canManageRegistrationsFor({ userId, organisationId, eventId? | eventInstanceId? })`** is for the guest list. For a standalone event it is `canAccessEvent(… MANAGE_REGISTRATIONS)`. For a series occurrence it looks up the instance's series and checks the series-level grant. Every RSVP core uses it, and so does `resolveOrganiserEvent`.
 
@@ -88,9 +93,9 @@ These return a small context of ids, or `null`. Callers authenticate first.
 
 | Resolver | Grants access to | Returns |
 | --- | --- | --- |
-| `resolveOrganiserEvent(userId, organisationSlug, eventId)` (`lib/core/teams.ts`) | Owner/admin or `MANAGE_REGISTRATIONS` | `OrganiserEventContext` for teams, crew and team exports |
-| `resolveJudgeContext(userId, organisationSlug, eventId)` (`lib/judgingAccess.ts`) | Owner/admin or `JUDGE` | `JudgeContext` with `isAdmin` |
-| `resolveJudgingOrganiser(userId, organisationSlug, eventId)` | Owner/admin only | `JudgingOrganiserContext` |
+| `resolveOrganiserEvent(userId, organisationSlug, eventId)` (`lib/core/teams.ts`) | `events.manage` / `guests.manage` or `MANAGE_REGISTRATIONS` | `OrganiserEventContext` for teams, crew and team exports |
+| `resolveJudgeContext(userId, organisationSlug, eventId)` (`lib/judgingAccess.ts`) | `events.manage` or `JUDGE` | `JudgeContext` with `isAdmin` |
+| `resolveJudgingOrganiser(userId, organisationSlug, eventId)` | `events.manage` only | `JudgingOrganiserContext` |
 
 `judgingPermissionsFor(isAdmin, isMember, grant)` (`lib/judgingPermissions.ts`) is the pure rule behind them. `JUDGE` never satisfies any other check, and a non-member whose grants are exactly `[JUDGE]` is `isJudgeOnly`: the dashboard shows only the judging workspace.
 
@@ -111,19 +116,19 @@ export default async function CheckInGuardLayout({ children, params }: { … }) 
 | Guard (`lib/dashboardGuards.ts`) | Checks |
 | --- | --- |
 | `guardOrgDashboard(orgSlug)` | Membership or any grant in the organisation |
-| `guardOrgRole(orgSlug, minRole)` | `requireOrgRole` |
+| `guardOrgPermission(orgSlug, permission \| permissions[])` | `requireOrgPermission`. Pass a module-level array for several, so React's cache recognises repeated calls |
 | `guardEventDashboard(orgSlug, eventId)` | Event in the organisation and viewable (a `JUDGE`-only grant counts) |
-| `guardEventPermission(orgSlug, eventId, permission)` | Owner/admin or that exact grant |
+| `guardEventPermission(orgSlug, eventId, permission)` | Organisation permissions that cover the grant, or that exact grant |
 | `guardSeriesDashboard(orgSlug, seriesId)` | Series in the organisation and viewable |
-| `guardWebhookEndpoint(orgSlug, endpointId)` | Admin and the endpoint belongs to the organisation |
+| `guardWebhookEndpoint(orgSlug, endpointId)` | `webhooks.manage` and the endpoint belongs to the organisation |
 
-All are wrapped in React `cache()`, so the page's own identical check is deduplicated. Pages keep their checks as defence in depth. Organisation analytics (`app/dashboard/[orgSlug]/analytics/layout.tsx`) uses `guardOrgRole(orgSlug, "ADMIN")`.
+All are wrapped in React `cache()`, so the page's own identical check is deduplicated. Pages keep their checks as defence in depth. Organisation analytics (`app/dashboard/[orgSlug]/analytics/layout.tsx`) uses `guardOrgPermission(orgSlug, "analytics.view")`, and the Settings segment admits anyone holding one of `ORG_SETTINGS_PERMISSIONS`, each page then checking its own.
 
 ### Capability object (UI parity)
 
-`eventCapabilities(role, grant)` is a pure function that returns flags such as `canManageRegistrations`, `canCheckIn`, `canManageCheckInLists` (`EDIT_DETAILS`), `canEditPageContent`, `canManageSchedule`, `canSendEmails` (admin), `canPublish` (admin), `canJudge`, `canManageJudging` and `isJudgeOnly`. `loadEventDashboard` computes it once per request and the dashboard components read it to decide which controls to render. Each flag mirrors the server check of the action behind the control, so the UI never shows a control the server would refuse, nor hides one a grant allows. **The flags are visibility only.** Every action still re-checks. `seriesCapabilities` does the same for series pages.
+`eventCapabilities(viewer, grant)` is a pure function. `viewer` is a built-in role, the set from `orgPermissionsFor` (so custom roles count), or null for a collaborator who is not a member. It returns flags such as `canManageRegistrations`, `canCheckIn`, `canManageCheckInLists` (`EDIT_DETAILS`), `canEditPageContent`, `canManageSchedule`, `canSendEmails` (`guests.email`), `canPublish` (`events.publish`), `canExportAttendees` (`exports.attendees` or the grant), `canManageCollaborators` (`events.collaborators`), `canManageVolunteers`, `canManageSponsors`, `canJudge`, `canManageJudging` and `isJudgeOnly`; `isAdmin` means `events.manage`. `loadEventDashboard` computes it once per request and the dashboard components read it to decide which controls to render. Each flag mirrors the server check of the action behind the control, so the UI never shows a control the server would refuse, nor hides one a grant allows. **The flags are visibility only.** Every action still re-checks. `seriesCapabilities` does the same for series pages.
 
-The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant, { submissionsEnabled })`. One deliberate difference is that `manageRegistrations` stays admin-only in the mobile contract, while the shared RSVP cores accept the `MANAGE_REGISTRATIONS` grant.
+The mobile API has its own pure equivalent, `eventPermissionsFor(orgPermissions, grant, { submissionsEnabled })`, which takes the caller's `orgPermissionsFor` set. One deliberate difference is that `manageRegistrations` follows only the organisation permissions that cover `MANAGE_REGISTRATIONS` (`events.manage`, `guests.manage`), while the shared RSVP cores also accept the grant. `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, `MANAGE_SPONSORS` and `MANAGE_VOLUNTEERS` are web-only: `GET /me` leaves them out, and a grant made only of them opens no mobile organiser route (`hasMobileOrganiserPermission`).
 
 ### Dashboard home and organisation overview
 
@@ -131,30 +136,30 @@ The mobile API has its own pure equivalent, `eventPermissionsFor(isAdmin, grant,
 
 | Data | Who sees it |
 | --- | --- |
-| Registration numbers, fill meters, sign-up activity and attendee names | Owner/admin, or `MANAGE_REGISTRATIONS` on that event or series (`canManageRegistrations`) |
+| Registration numbers, fill meters, sign-up activity and attendee names | `events.manage` or `guests.manage`, or `MANAGE_REGISTRATIONS` on that event or series (`canManageRegistrations`) |
 | Check-in counts, arrivals and the names at the door | The above, or `CHECK_IN` on that event (`canCheckIn`) |
-| Who sent feedback | Owner/admin only (`canViewFeedbackResponses`) |
+| Who sent feedback | `events.manage` (`canViewFeedbackResponses`) |
 | Programme ("On stage now/next") | Everyone who can see the event |
-| Needs you (pending approvals, drafts), management links | Owner/admin |
+| Needs you (pending approvals, drafts), management links | Owners and admins, and custom roles with the matching permission (pending-approval counts follow `guests.manage`) |
 
-A plain `MEMBER` without a grant sees events without attendee names or numbers. Stats count only over the events the person may see, and show "—" when there are none.
+A plain `MEMBER` without a grant or custom role sees events without attendee names or numbers. Stats count only over the events the person may see, and show "—" when there are none.
 
 ### Analytics
 
 | Surface | Who | Check |
 | --- | --- | --- |
-| Event Analytics tab: key numbers, funnel, sign-ups, the weekday × hour heatmap, lead time and the pace estimate, at the door, check-in lists, attendance replies and reply times, teams, choice-answer counts, page visits, the registration form funnel and **Where people stop** | Owner/admin, or `MANAGE_REGISTRATIONS` on the event | `canViewAnalytics` (the registrations capability), at page render. Counts only, never names, tokens or typed answers (`lib/eventDashboard/analytics.ts`, `timing.ts`, `lib/pageAnalytics/read.ts`, `lib/formAnalytics/read.ts`) |
-| **How the door ran** (check-ins and undos, busiest minute, best five minutes, desk, app, station and offline, number of staff, each day, each list) | Owner/admin, or `MANAGE_REGISTRATIONS` | `canViewAnalytics`; counted in PostgreSQL from check-in history, no guest data (`lib/eventDashboard/doorOps.ts`) |
-| **Who checked people in** (check-ins and undos per team member, by name, never email) | Owner/admin | `permissions.isAdmin`; names are loaded only then. Others with the tab see only the number of people |
-| **Live now** card and `GET /api/events/:eventId/analytics/live` | Owner/admin, or `MANAGE_REGISTRATIONS` on the event | Route: session, organisation from the event row, `eventCapabilities(...).canViewAnalytics` derived on the server; `analyticsLive` limit (60 a minute per user) before any lookup; counts only, `private, no-store`; the same empty `404` for signed-out callers, malformed or unknown ids, other organisations' events and viewers without the capability |
-| **Sign-ups, cancellations and the waitlist** (registration status history) | Owner/admin, or `MANAGE_REGISTRATIONS` | `canViewAnalytics`; one event's rows, counts and durations only, never registration ids, names or emails (`lib/eventDashboard/statusHistory.ts`) |
-| **Compared with your other events** (titles and counts of the organisation's other events) | Owner/admin | `permissions.isAdmin`, every query scoped by the organisation id (`lib/eventDashboard/benchmarks.ts`). A collaborator's grant covers one event only, so they don't see it |
-| **Emails** card on the Analytics tab | Totals: everyone with the tab. The latest three emails by subject: owner/admin | `canViewAnalytics`, and `canSendEmails` for the subjects (`lib/eventDashboard/emailReach.ts`) |
-| Feedback tab **Responses** summary (response rate, responses per day, rating and choice counts) | Owner/admin | `canViewFeedbackResponses`; answers only, never joined to registrations (`lib/eventDashboard/feedback.ts`) |
-| Series **How each date went** (going, waitlist, checked in, turnout, how far ahead people signed up) | Owner/admin, or `MANAGE_REGISTRATIONS` on the series | `canManageRegistrations`; counts only, kept to the series (`loadSeriesOccurrenceStats`, `loadSeriesLeadTimes`) |
-| Event group **How the group is going**, its **Page visits** card and its **Registration form** and **Where people stop** cards (`/dashboard/:orgSlug/groups/:groupId`) | Owner/admin | The page's `requireOrgRole(ADMIN)`; the group is found inside the organisation (another organisation's group is a 404) before any loader runs. `loadGroupAnalytics` (`lib/eventGroupAnalytics.ts`) returns counts only, with buckets of 1 to 4 people shown as "fewer than 5"; `loadGroupFormFunnel` and `loadGroupFieldDropOff` (`lib/formAnalytics/read.ts`) return counts per step and question key only. A grouped event's Analytics tab shows a note in place of its form cards, with a link to the group's page for owners and admins only |
-| Organisation analytics (`/dashboard/:orgSlug/analytics`) and its sidebar link | Owner/admin | Segment layout `guardOrgRole(ADMIN)` and the page's own `requireOrgRole(ADMIN)`; every query scoped by the organisation id. Filters only narrow: a group filter is resolved inside the organisation (another organisation's id is ignored), and "returning" means an earlier place in this organisation only. `orgAnalyticsView` soft limit (120 loads a minute per user, then a notice instead of the numbers) |
-| Organisation analytics CSV (`/api/exports/orgs/:orgSlug/analytics`) | Owner/admin | Membership role checked in the route; strict parsing of every parameter; `orgAnalyticsExport` rate limit (20 an hour per user); audited as `ORG_ANALYTICS_EXPORTED` with the period, basis, zone, filter names and row count, never filter values; an empty `404` for every refusal and any malformed parameter |
+| Event Analytics tab: key numbers, funnel, sign-ups, the weekday × hour heatmap, lead time and the pace estimate, at the door, check-in lists, attendance replies and reply times, teams, choice-answer counts, page visits, the registration form funnel and **Where people stop** | `events.manage` / `guests.manage`, or `MANAGE_REGISTRATIONS` on the event | `canViewAnalytics` (the registrations capability), at page render. Counts only, never names, tokens or typed answers (`lib/eventDashboard/analytics.ts`, `timing.ts`, `lib/pageAnalytics/read.ts`, `lib/formAnalytics/read.ts`) |
+| **How the door ran** (check-ins and undos, busiest minute, best five minutes, desk, app, station and offline, number of staff, each day, each list) | `events.manage` / `guests.manage`, or `MANAGE_REGISTRATIONS` | `canViewAnalytics`; counted in PostgreSQL from check-in history, no guest data (`lib/eventDashboard/doorOps.ts`) |
+| **Who checked people in** (check-ins and undos per team member, by name, never email) | `events.manage` | `permissions.isAdmin`; names are loaded only then. Others with the tab see only the number of people |
+| **Live now** card and `GET /api/events/:eventId/analytics/live` | `events.manage` / `guests.manage`, or `MANAGE_REGISTRATIONS` on the event | Route: session, organisation from the event row, `eventCapabilities(...).canViewAnalytics` derived on the server; `analyticsLive` limit (60 a minute per user) before any lookup; counts only, `private, no-store`; the same empty `404` for signed-out callers, malformed or unknown ids, other organisations' events and viewers without the capability |
+| **Sign-ups, cancellations and the waitlist** (registration status history) | `events.manage` / `guests.manage`, or `MANAGE_REGISTRATIONS` | `canViewAnalytics`; one event's rows, counts and durations only, never registration ids, names or emails (`lib/eventDashboard/statusHistory.ts`) |
+| **Compared with your other events** (titles and counts of the organisation's other events) | `analytics.view` | `canCompareEvents`, every query scoped by the organisation id (`lib/eventDashboard/benchmarks.ts`). A collaborator's grant covers one event only, so they don't see it |
+| **Emails** card on the Analytics tab | Totals: everyone with the tab. The latest three emails by subject: `guests.email` | `canViewAnalytics`, and `canSendEmails` for the subjects (`lib/eventDashboard/emailReach.ts`) |
+| Feedback tab **Responses** summary (response rate, responses per day, rating and choice counts) | `events.manage` | `canViewFeedbackResponses`; answers only, never joined to registrations (`lib/eventDashboard/feedback.ts`) |
+| Series **How each date went** (going, waitlist, checked in, turnout, how far ahead people signed up) | `events.manage` / `guests.manage`, or `MANAGE_REGISTRATIONS` on the series | `canManageRegistrations`; counts only, kept to the series (`loadSeriesOccurrenceStats`, `loadSeriesLeadTimes`) |
+| Event group **How the group is going**, its **Page visits** card and its **Registration form** and **Where people stop** cards (`/dashboard/:orgSlug/groups/:groupId`) | `events.manage` | The page's `requireOrgPermission(events.manage)`; the group is found inside the organisation (another organisation's group is a 404) before any loader runs. `loadGroupAnalytics` (`lib/eventGroupAnalytics.ts`) returns counts only, with buckets of 1 to 4 people shown as "fewer than 5"; `loadGroupFormFunnel` and `loadGroupFieldDropOff` (`lib/formAnalytics/read.ts`) return counts per step and question key only. A grouped event's Analytics tab shows a note in place of its form cards, with a link to the group's page for `events.manage` holders only |
+| Organisation analytics (`/dashboard/:orgSlug/analytics`) and its sidebar link | `analytics.view` | Segment layout `guardOrgPermission(analytics.view)` and the page's own `requireOrgPermission(analytics.view)`; every query scoped by the organisation id. Filters only narrow: a group filter is resolved inside the organisation (another organisation's id is ignored), and "returning" means an earlier place in this organisation only. `orgAnalyticsView` soft limit (120 loads a minute per user, then a notice instead of the numbers) |
+| Organisation analytics CSV (`/api/exports/orgs/:orgSlug/analytics`) | `analytics.view` | `hasOrgPermission(membership, "analytics.view")` in the route; strict parsing of every parameter; `orgAnalyticsExport` rate limit (20 an hour per user); audited as `ORG_ANALYTICS_EXPORTED` with the period, basis, zone, filter names and row count, never filter values; an empty `404` for every refusal and any malformed parameter |
 | Super admin → Adoption, and the switch **Count page visits and registration form use** | Super-admin | `requireSuperAdminMfa` in the page and in `setPageAnalyticsEnabled` |
 
 See [Analytics](/features/analytics).
@@ -165,12 +170,14 @@ Access changes take effect in the same transaction as the change that causes the
 
 - **Removing a member or a member leaving** deletes their `EventCollaborator` grants on the organisation's events and series and unused co-organiser invites addressed to their email there (`removeCoOrganiserAccess`; the count is recorded in the audit metadata as `coOrganiserGrantsRemoved`). The remove dialog says how many co-organiser roles end.
 - **Removing, demoting to member, or the leaving of an owner or admin** deletes the unused organisation invite links and co-organiser invites they created (`revokeInvitesCreatedBy`; the count is recorded in the audit metadata as `invitesRevoked`).
+- **A role change, a custom role edit or archive** deletes only the kind of invite the person can no longer create (`revokeInvitesForLostPermissions` in `lib/core/organisationRoles.ts`): member links when they lose `members.invite`, co-organiser invites when they lose `events.collaborators`. A role assignment locks the person's `User` row like removal does.
 - **Revoking or changing a co-organiser grant** deletes unused invites for that person on that event or series. A new invite replaces earlier unused ones for the same email and target, and accepting one retires the others (`retireCollaboratorInvites`).
 - **Acceptance refuses an invite created before the grant's last change** (`EventCollaborator.updatedAt`), so an older invite can neither restore revoked access nor widen narrowed grants. It compares the invite's email with the signed-in account's email.
 - **Organisation invite links are stored hashed.** Only a SHA-256 digest is kept (`OrganisationInvite.tokenHash`, `lib/organisationInviteToken.ts`). The link is shown once, when it is created, and the Members page lists open links without URLs. The legacy `token` column holds a `hashed:` placeholder until a later release drops it.
 
 ## Invariants
 
+- **Name the permission.** Check organisation access with `hasOrgPermission` / `requireOrgPermission` / `guardOrgPermission` on a membership loaded with its custom role (`getMembership`), never by comparing roles.
 - **Resolve the organisation from the slug (or the machine credential), never from a client-supplied organisation id**, then re-read every target with an `organisationId` predicate. A foreign id must behave like an unknown one.
 - **UI visibility is never authorisation.** Every Server Action and route handler checks access itself.
 - **Grants are exact.** Never write `has(A) || has(B)` to let one grant stand in for another, and never let `JUDGE` satisfy a non-judging check. `tests/unit/event-capabilities.test.ts` and `tests/unit/judging-permissions.test.ts` pin the rules.
@@ -184,13 +191,15 @@ Access changes take effect in the same transaction as the change that causes the
 ## Making changes
 
 - **Gate a new event action by a grant:** in the core or action, resolve the organisation, call `canAccessEvent({ …, permission: EventPermission.X })`, and return an error such as "You do not have permission to …" (the wording also maps to mobile `FORBIDDEN`). Add or reuse a flag in `eventCapabilities` and use it in the component. Add the row to `docs/PERMISSIONS.md` and a case to `tests/unit/event-capabilities.test.ts`.
-- **Add a new grant:** add the enum value to `EventPermission` with a migration (record it in the rollback notes, because the old release cannot read it), extend `eventCapabilities`, the collaborator invite UI, `eventPermissionsFor`, and the tests. See [Change the schema](/guides/change-the-schema).
+- **Gate a new organisation operation:** pick (or add) a catalogue permission and check it with `hasOrgPermission` in the core and `requireOrgPermission` or `guardOrgPermission` on the page. See [Custom roles](/features/custom-roles#making-changes).
+- **Add a new grant:** add the enum value to `EventPermission` with a migration (record it in the rollback notes, because the old release cannot read it), add its entry to `ORG_PERMISSIONS_COVERING_GRANT`, extend `eventCapabilities`, the collaborator invite UI and presets, and decide whether the mobile contract knows it (`eventPermissionSchema`; otherwise it is web-only). If the enum value ships before its screen, list it in `RESERVED_EVENT_GRANTS` so nobody can be given it yet. See [Change the schema](/guides/change-the-schema).
 - **Add a guarded dashboard page with a loading screen:** add a `layout.tsx` in the same segment that awaits the matching `guard*`, then add the `loading.tsx`. See [Add a page or route](/guides/add-a-page-or-route).
 
 ## Testing
 
 | What | File |
 | --- | --- |
+| Permission catalogue and custom roles | `tests/unit/permission-catalogue.test.ts`, `tests/unit/custom-roles.test.ts`, `tests/integration/permission-catalogue.db.test.ts`, `tests/integration/custom-roles.db.test.ts` |
 | Capability table | `tests/unit/event-capabilities.test.ts` |
 | Grant checks | `tests/unit/event-access.test.ts`, `tests/integration/collaborator-permissions.db.test.ts` |
 | Judging roles | `tests/unit/judging-permissions.test.ts` |
@@ -198,7 +207,7 @@ Access changes take effect in the same transaction as the change that causes the
 | Super-admin | `tests/unit/super-admin-permissions.test.ts`, `tests/unit/super-admin-page-guards.test.ts` |
 | Dashboard home scope | `tests/unit/dashboard-attendee-scope.test.ts`, `tests/integration/dashboard-member-scope.db.test.ts`, `tests/integration/dashboard-member-guest-data.db.test.ts` |
 | Grants and invites after membership changes | `tests/integration/access-after-removal.db.test.ts`, `tests/integration/member-invite-cleanup.db.test.ts`, `tests/integration/collaborator-stale-invites.db.test.ts`, `tests/integration/org-invite-token-hash.db.test.ts` |
-| Walk-in permissions | `tests/unit/walk-in-rules.test.ts`, `tests/integration/walk-in-entry.db.test.ts` |
+| Walk-in permissions | `tests/unit/walk-in-rules.test.ts`, `tests/integration/walk-in-entry.db.test.ts`, `tests/integration/standalone-walk-ins.db.test.ts` |
 | Help audiences | `tests/unit/help-access.test.ts` |
 
 ```bash
@@ -209,4 +218,4 @@ npm run test:integration
 ## Further reading
 
 - [PERMISSIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PERMISSIONS.md) (full matrix), [SECURITY.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/SECURITY.md#authorization-and-tenancy), [HACKATHON.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/HACKATHON.md)
-- [Mutation cores](/architecture/mutation-cores), [Auth and sessions](/architecture/auth-and-sessions), [Add a page or route](/guides/add-a-page-or-route), [Security checklist](/reference/security-checklist)
+- [Custom roles & permission catalogue](/features/custom-roles), [Mutation cores](/architecture/mutation-cores), [Auth and sessions](/architecture/auth-and-sessions), [Add a page or route](/guides/add-a-page-or-route), [Security checklist](/reference/security-checklist)

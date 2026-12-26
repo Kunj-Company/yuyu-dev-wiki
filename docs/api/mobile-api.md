@@ -38,7 +38,7 @@
 
 ## Contract versions
 
-`info.version` in `docs/mobile-api.openapi.yaml` is **1.6.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.6.0 server. The history is at the top of the OpenAPI file:
+`info.version` in `docs/mobile-api.openapi.yaml` is **1.10.0**. Every bump so far is additive, so a client written for 1.0.0 still works against a 1.10.0 server. The history is at the top of the OpenAPI file:
 
 | Version | Adds | What a client should do |
 | --- | --- | --- |
@@ -49,6 +49,8 @@
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` (SHA-256 of the raw value, lowercase hex) on offline roster rows. The raw `ticketToken` and `passScanCode` there are deprecated | Hash each parsed scan and match the hashes. Store only the hashes. The raw fields are removed after the Android release that matches hashes |
 | 1.5.0 | An optional `Idempotency-Key` request header on `POST …/broadcasts` | Send a new key per message, and the same key when retrying it |
 | 1.6.0 | An optional `deviceToken` (`ykd_…`) on every `Session`, and an optional `X-Yuyu-Device-Token` request header on `POST /auth/login` | Store the token per account and send it on password sign-in. See [Known-device token](#known-device-token-1-6-0) |
+| 1.7.0 | Add walk-in for individual events outside an event group: `GET` and `POST …/check-in/walk-ins` ([On-the-spot registration](/features/walk-ins)) | Offer **Add walk-in** when the `GET` answers `available: true`; offer the over-capacity choice only when `canOverride` is true |
+| 1.10.0 | Push notifications in the apps: `GET`/`POST /me/push-devices`, `PATCH`/`DELETE /me/push-devices/{deviceId}` ([Push notifications](/features/push-notifications#the-yuyu-apps-mobile-api-1-10-0)) | Register the FCM or APNs token after every sign-in and whenever the platform issues a new one; open `data.url` (Android) or `url` (iOS) on tap |
 
 Event groups also added, without a version entry of their own, the error codes `PASS_REQUIRED` and `NOT_REGISTERED`, an optional `passScanCode` on roster rows and an optional roster flag `isGrouped`. Clients must ignore fields they do not know and fall back to the HTTP status for unknown codes.
 
@@ -146,7 +148,10 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `PATCH` | `/me` | Auth | Update the display name |
 | `GET` | `/me/registrations` | Auth | Upcoming, past and certificates (first 50 of each) |
 | `GET` | `/me/registrations/:rsvpId/team` | Auth | The caller's team for one of their own RSVPs |
-| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family |
+| `POST` | `/me/registrations/:rsvpId/cancel` | Auth | Cancel one of the caller's own RSVPs. A parent's registration with children registered on the web answers `CONFLICT` naming them: the app can't confirm the whole family. Crew tickets and sponsor staff passes are refused like on the web |
+| `GET` | `/me/push-devices` | Auth | Which app channels are on, the categories, and the account's devices (`thisApp` marks this session's phone). Never an endpoint or token (1.10.0) |
+| `POST` | `/me/push-devices` | Auth | Register this phone: `platform` (`android` or `ios`), `token`, optional `deviceName`. Idempotent; `409 CONFLICT` when the channel is off. `pushDevice` limit (1.10.0) |
+| `PATCH`, `DELETE` | `/me/push-devices/:deviceId` | Auth | Set the categories a device turned off, or remove it. Another account's device is `NOT_FOUND` (1.10.0) |
 
 ### Public
 
@@ -179,6 +184,8 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `…/check-in/lookup?q=` | `CHECK_IN` (core) | Name, email or team search, `q` 2 to 200 characters (up to 12 rows) |
 | `GET` | `…/check-in/stats` | `checkIn` | Confirmed, checked in, ten most recent |
 | `GET` | `…/check-in/roster` | `CHECK_IN` (core) | Offline roster with `ticketTokenHash` and `passScanCodeHash` (1.4.0), plus the deprecated raw `ticketToken` and `passScanCode` |
+| `GET` | `…/check-in/walk-ins` | `checkIn` | Whether this person can add walk-ins here, the Ask at the door questions, places taken, `capacity`, `full`, `canOverride` (1.7.0) |
+| `POST` | `…/check-in/walk-ins` | `checkIn`, and registration management to override (core, under the `Event` row lock) | Register, confirm and check in a walk-in (`name`, optional `email`, `answers`, `overrideCapacity`, `day`); `201`. Never returns the ticket token (1.7.0) |
 | `POST` | `…/check-in/sync` | `CHECK_IN` (core) | Upload 1 to 500 offline check-ins. Each item that needs a write is charged to the caller's `checkinSync` allowance (300 a minute), and items over it come back in `failed` to retry later |
 | `GET` | `…/broadcasts/meta` | `sendEmails` | Templates, designs, placeholders, last 20 sends |
 | `POST` | `…/broadcasts/count`, `/preview`, `/test` | Admin (core) | Audience count, rendered preview, test to own inbox |
@@ -188,11 +195,11 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `POST` | `…/feedback/state` | Admin (core) | Open or close the feedback form |
 | `POST` | `…/registration/state` | Admin (core) | Close or reopen sign-ups |
 
-"Registration managers (core)" means the shared RSVP cores decide, using `canManageRegistrationsFor` (organisation owner or admin, or the event's `MANAGE_REGISTRATIONS` grant). The `manageRegistrations` flag returned to the app stays admin-only in this contract version, so the app hides those controls from grant holders. "Admin (core)" means the core requires an organisation owner or admin.
+"Registration managers (core)" means the shared RSVP cores decide, using `canManageRegistrationsFor` (organisation `events.manage` or `guests.manage`, or the event's `MANAGE_REGISTRATIONS` grant). The `manageRegistrations` flag returned to the app follows only the organisation permissions in this contract version, so the app hides those controls from grant holders. "Admin (core)" means the core requires the matching organisation permission (`guests.email` for broadcasts, `events.manage` for feedback, `events.publish` for the registration window), which owners, admins and [custom roles](/features/custom-roles) can hold. The grants `JUDGE`, `REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, `MANAGE_SPONSORS` and `MANAGE_VOLUNTEERS` are web-only: `GET /me` leaves them out of collaborations, and a grant made only of them opens no organiser route.
 
 ### Judging
 
-All judging routes use `judgingRoute` (`resolveJudgeContext`: organisation owner or admin, or the event's `JUDGE` grant). An event without submissions switched on is `NOT_FOUND`.
+All judging routes use `judgingRoute` (`resolveJudgeContext`: organisation `events.manage`, or the event's `JUDGE` grant). An event without submissions switched on is `NOT_FOUND`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -340,7 +347,7 @@ Validation refusals added in the December 2026 security release, all `INVALID_RE
 | Password sign-in (`checkSignInRateLimit`) | Shared with the web: `signInAccountClient`, 10 per 10 minutes per account and client address (IPv6 per /48), then `signInAccount`, 600 per hour per account across all addresses. A valid `X-Yuyu-Device-Token` (1.6.0) skips only `signInAccount` |
 | `mobileAuth` (per address) | 30 per minute on `POST /auth/refresh` |
 | `mobileApi` (per user) | 300 authenticated requests per minute, keyed by a hash of the user id |
-| Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`…) |
+| Operation buckets | Each core keeps its website limit (`checkinUser`, `checkinSync`, `rsvpIp`, `rsvpEmail`, `broadcast`, `search`, `action`, `pushDevice`…) |
 
 Every per-address limit reads the client address from the trusted proxy header only (`lib/clientIp.ts`, `TRUSTED_PROXY_IP_HEADER` and `TRUSTED_PROXY_HOPS`) and groups IPv6 clients by /64. In production these limits fail closed: while Redis is unavailable, limited requests are refused rather than allowed.
 

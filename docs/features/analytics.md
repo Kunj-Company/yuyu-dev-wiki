@@ -34,7 +34,7 @@ Every number leaves the server as a count, a time or a duration. No analytics su
 | `lib/eventDashboard/emailReach.ts`, `EmailReachCard.tsx` | The **Emails** card (`loadEmailReachSummary`); see [Email and broadcasts](/features/email-and-broadcasts) |
 | `lib/eventDashboard/feedback.ts`, `components/event-dashboard/feedback/FeedbackDepth.tsx` | The Feedback tab's response rate, responses by day and choice counts |
 | `lib/eventGroupAnalytics.ts`, `lib/eventGroupAnalyticsMetrics.ts`, `components/event-groups/GroupAnalyticsSection.tsx` | **How the group is going** (`loadGroupAnalytics`) |
-| `app/dashboard/[orgSlug]/analytics/{layout,loading,page}.tsx` | The organisation workspace. The layout awaits `guardOrgRole(orgSlug, "ADMIN")` above the loading screen; the page checks `requireOrgRole` again |
+| `app/dashboard/[orgSlug]/analytics/{layout,loading,page}.tsx` | The organisation workspace. The layout awaits `guardOrgPermission(orgSlug, "analytics.view")` above the loading screen; the page checks `requireOrgPermission` again |
 | `lib/orgAnalytics.ts` | SQL aggregates in one REPEATABLE READ snapshot (`withAnalyticsSnapshot`, `OrgAnalyticsTimeoutError`), the default zone, tag and group options, `resolveGroupFilter`, rows and per-tab loaders |
 | `lib/orgAnalytics/filters.ts` | URL filters: lenient and strict parsing, windows, comparison windows, buckets, `orgAnalyticsHref` |
 | `lib/orgAnalytics/load.ts`, `compare.ts`, `csv.ts`, `lib/orgAnalyticsMetrics.ts` | The per-tab loader, groupers (top events, per tag, format, privacy, weekday), CSV columns, totals and suppression |
@@ -159,7 +159,7 @@ Rules for this section:
 
 ## Organisation analytics
 
-**Analytics** in the dashboard sidebar opens `/dashboard/:orgSlug/analytics`, for owners and admins only. The sidebar link is shown only to them. The segment layout awaits `guardOrgRole(ADMIN)` outside the loading screen, so a member gets a real redirect rather than a streamed 200, and the page calls `requireOrgRole(ADMIN)` itself. Drafts and cancelled events are always left out.
+**Analytics** in the dashboard sidebar opens `/dashboard/:orgSlug/analytics`, for holders of `analytics.view` (owners, admins and custom roles with it). The sidebar link is shown only to them. The segment layout awaits `guardOrgPermission(analytics.view)` outside the loading screen, so a member without it gets a real redirect rather than a streamed 200, and the page calls `requireOrgPermission(analytics.view)` itself. Drafts and cancelled events are always left out.
 
 ### State in the URL
 

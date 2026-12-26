@@ -51,6 +51,10 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `event-broadcast` | Organiser broadcast, one row per recipient | | bulk |
 | `results-published` | Hackathon results (opt-in per event) | | bulk |
 | `attendance-check` | "Are you still coming?" | yes | bulk |
+| `crew-shift-schedule` | **Send shift schedule** ([Volunteer shifts](/features/volunteer-shifts)); ids only, the crew ticket link is read at delivery | | bulk |
+| `crew-shift-change` | A shift saved with **Email the crew on this shift** | | transactional |
+| `sponsor-portal-invite` | **Invite to portal** or **Send new link** ([Sponsor portal](/features/sponsor-portal)) | yes | transactional |
+| `sponsor-share-kit` | **Email share kit**, one per sponsor contact; public links only | | transactional |
 
 - **Capability-bearing rows** (`containsCapability`) carry a token or link that grants access. They are deleted after delivery or terminal failure instead of being kept as `SENT` or `FAILED`. The `feedback-certificate` payload holds ids only, and the signed claim link is created when the message is sent, so no capability waits in the queue.
 - **Retries**: up to 8 attempts. The delay is `2^attempts` minutes, capped at 60 minutes, or at 8 minutes for `password-reset` and `email-verification`, because those links expire after an hour. Each message gets a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry after an ambiguous SMTP failure can be de-duplicated by mail servers.

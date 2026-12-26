@@ -14,6 +14,8 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/deliveryTurn.ts` | `markOrganisationsServed`: fair turns between organisations for email and webhooks |
 | `lib/webhooks/delivery.ts` | `deliverWebhookBatch`, claim with `FOR UPDATE SKIP LOCKED`, turns, retry schedule, slow replies, auto-disable |
 | `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
+| `lib/wallet/updates.ts` | `runWalletUpdates`: live wallet pass updates ([Wallet passes](/features/wallet-passes)) |
+| `lib/push/worker.ts` | `runPushDelivery`, `queueApprovalDigests`, `purgePushData` ([Push notifications](/features/push-notifications)) |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
@@ -53,8 +55,9 @@ sequenceDiagram
 
 - The **email timer** calls `runOutboxScheduler({ webhooks: false })` and skips a tick while the previous pass is still running.
 - The **webhook timer** calls `runWebhookPass()`. Only one webhook pass runs per process: a second caller shares the running pass (`globalThis.__yuyuWebhookPass`). Slow receivers can take most of a minute, so webhooks never delay email or the next email pass.
+- The **wallet timer** calls `runWalletUpdatePass()` and the **push timer** `runPushPass()`, each with the same one-pass-per-process guard (`__yuyuWalletPass`, `__yuyuPushPass`). Both do nothing until a super admin turns the feature on, and neither ever fails or delays the email pass.
 
-`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
+`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks, wallet updates and push delivery in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
 
 ### Email outbox
 
@@ -102,6 +105,14 @@ Each send uses a stable `Message-ID` (`<yuyu-<id>@outbox.invalid>`), so a retry 
 
 Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 
+### Wallet pass updates
+
+`runWalletUpdates` (`lib/wallet/updates.ts`) runs only while **Keep wallet passes up to date** is on. Database triggers (`wallet_pass_mark_changed`) mark `WalletPass` rows due when something a pass shows changes; the worker claims due rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, rebuilds each pass, and delivers only a real change: an empty APNs push to each registered Apple device (at most 120 devices per run) and a PATCH of the Google class and object. A run stops taking passes after 40 seconds. Network errors, 429 and 5xx retry after 1 min, 5 min, 15 min, 1 h and 3 h, then give up with one warning. See [Wallet passes](/features/wallet-passes#live-updates).
+
+### Push delivery
+
+`runPushDelivery` (`lib/push/worker.ts`) claims due `PushMessage` rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, taking turns between organisations (`DeliveryTurn`, queue `push`), 100 per batch, ten sends at a time, at most 30 seconds per pass, and only for devices whose channel (web push, FCM, APNs) is on. Retries follow 30 s, 2 m, 10 m and 30 m (or `Retry-After`), up to five attempts; gone answers delete the device. Push is outside the email outbox and its send rate. The same pass queues the hourly **approval digest** (`queueApprovalDigests`), claimed by one replica through the `push-approval-digest` row of `OperationalHeartbeat`. See [Push notifications](/features/push-notifications#delivery).
+
 ### Retention
 
 `purgeExpiredOperationalData(now)` deletes, in one transaction:
@@ -117,6 +128,9 @@ Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 | `MobileRefreshTokenHistory` | Its session is revoked or past its refresh expiry, or the row was rotated away more than 60 days ago (the refresh-token lifetime) |
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
+| `WalletPass` (live wallet passes, with their tokens and device registrations) | 30 days after the event ends |
+
+After the transaction, `purgePushData` deletes sent and failed `PushMessage` rows after 7 days, pending rows past their expiry, ticket-page push devices 7 days after their event, account devices left stale by a session change for 30 days, and app devices whose session was revoked or can no longer be refreshed. Its failure never fails the pass.
 
 After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing references and that are more than a day old. It runs at most hourly per process, 200 keys at a time, and its failure never fails the pass. Replacing or clearing an image also releases the old file right after the save (`releaseUploads`), and deleting an organisation deletes its files (`purgeOrganisationUploads`). A file still referenced anywhere is kept. This is why the app's storage credentials need delete permission.
 
@@ -151,9 +165,9 @@ One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_histo
 - **Capability payloads (tokens, links) are deleted after delivery, expiry or terminal failure.** Add new capability kinds to `containsCapability`.
 - **A broadcast count changes only in the transaction that finishes its message**, and only when the claim-checked change hit the row. `event-broadcast` stays out of `OUTBOX_KINDS_ADDED_AFTER_1_0`, because that requeue does not reverse a count.
 - **Organiser-to-audience kinds belong in `BULK_OUTBOX_KINDS`. Kinds that let someone into an account belong in `ACCOUNT_OUTBOX_KINDS`.**
-- **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_0`** (or its successor). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
+- **New kinds go in `OUTBOX_KINDS_ADDED_AFTER_1_1`** (the successor of `OUTBOX_KINDS_ADDED_AFTER_1_0`; the crew shift and sponsor portal kinds are there). The previous release fails unknown kinds permanently while both releases run, and this list lets the new release requeue them once.
 - **Hackathon emails and attendance confirmation are never sent automatically.** The scheduler knows nothing about attendance checks, and an integration test asserts that running it creates none.
-- **A webhook failure never fails the email pass**, webhook passes never delay email, and heartbeat failures never stop delivery. The page visit and registration form flushes never fail the pass either.
+- **A webhook, wallet or push failure never fails the email pass**, those passes never delay email, and heartbeat failures never stop delivery. The page visit and registration form flushes never fail the pass either.
 - **Change the send rate through the setting**, not by editing the drain loop. Gmail and Google Workspace refuse logins when mail is sent too fast with one login per message (`docs/DECISIONS.md`, 2026-11-03); the pooled connection is what makes higher rates possible.
 
 ## Making changes
@@ -177,6 +191,7 @@ One writer runs inside PostgreSQL rather than on a timer. The `rsvp_status_histo
 | Broadcast delivery counts | `tests/unit/outbox-broadcast-delivery-counts.test.ts`, `tests/integration/broadcast-delivery-counts.db.test.ts` |
 | Page visit and form flushes | `tests/unit/page-analytics.test.ts`, `tests/unit/form-analytics.test.ts`, `tests/integration/page-analytics.db.test.ts`, `tests/integration/group-page-analytics.db.test.ts`, `tests/integration/form-analytics.db.test.ts`, and the Redis store suites `page-analytics-redis.db.test.ts` and `form-analytics-redis.db.test.ts` |
 | Status history trigger | `tests/integration/rsvp-status-history.db.test.ts` |
+| Wallet updates and push delivery | `tests/integration/wallet-pass-updates.db.test.ts`, `tests/integration/push-notifications.db.test.ts`, `tests/unit/push-notifications.test.ts` |
 | No automatic attendance sends | `tests/integration/attendance-check.db.test.ts` |
 
 ```bash

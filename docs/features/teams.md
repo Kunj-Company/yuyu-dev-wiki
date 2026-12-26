@@ -34,8 +34,10 @@ Database CHECK constraints keep `1 <= teamMinSize <= teamMaxSize`, `teamMaxSize 
 ### Units and status
 
 ```ts
+// lib/registrationKinds.ts (re-exported by lib/teamUnits.ts)
+export const takesCapacity = { isCrew: false, sponsorId: null, speakerId: null } as const satisfies Prisma.RSVPWhereInput;
+
 // lib/teamUnits.ts
-export const takesCapacity = { isCrew: false } as const satisfies Prisma.RSVPWhereInput;
 
 /** Confirmed units: confirmed teams plus confirmed solo RSVPs (no team, not crew). */
 export async function countConfirmedUnits(tx: Prisma.TransactionClient, eventId: string): Promise<number> {

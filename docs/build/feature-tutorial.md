@@ -14,7 +14,7 @@ An organiser who runs the guest list can attach one short private note to a regi
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Who can read and write | `canManageRegistrationsFor` (organisation owner or admin, or the event's `MANAGE_REGISTRATIONS` grant) | The same people who already see the guest list and each guest's answers (`lib/eventAccess.ts`) |
+| Who can read and write | `canManageRegistrationsFor` (organisation `events.manage` or `guests.manage`, or the event's `MANAGE_REGISTRATIONS` grant) | The same people who already see the guest list and each guest's answers (`lib/eventAccess.ts`) |
 | Where | One-off events only, one note per registration | Series occurrences use `eventInstanceId`, which would double the access logic for no gain here |
 | Size | 1 to 500 characters. Saving an empty value deletes the note | Same shape as the attendance note |
 | Storage | A new table, not a column on `RSVP` | `RSVP` is a wide, heavily indexed table. A new table is additive and cannot slow existing reads |
