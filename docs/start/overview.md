@@ -14,7 +14,7 @@ Yuyu is a self-hosted, multi-tenant platform for creating, running and following
 | Crew | Crew tickets that never take a guest's place | [Crew](/features/crew) |
 | Email | Outbox-queued transactional email and designed broadcasts | [Email and broadcasts](/features/email-and-broadcasts) |
 | Feedback | Feedback forms, layered certificates, PDF reports, exports, saved views | [Feedback, certificates, reports](/features/feedback-certificates-reports) |
-| Integrations | Machine API (`/api/v1`), mobile API (`/api/mobile/v1`), signed organisation webhooks | [Machine API](/api/machine-api), [Mobile API](/api/mobile-api), [Webhooks](/api/webhooks) |
+| Integrations | Machine API (`/api/v1`, reads and idempotent writes), mobile API (`/api/mobile/v1`), signed organisation webhooks, the MCP server for AI assistants (`/api/mcp`), Google Sheets and Notion sync | [Machine API](/api/machine-api), [Mobile API](/api/mobile-api), [Webhooks](/api/webhooks), [MCP server](/api/mcp), [Integrations](/features/integrations) |
 | Operations | Super-admin area with TOTP step-up, instance settings (SMTP and sending rate, Google, branding and home page, privacy and legal pages, hosting credit), alerts webhook, health endpoints | [Super admin](/features/super-admin) |
 
 The end-user guide is the in-app help centre at `/help`, written as MDX in `content/help/`. Keep an article accurate when you change the feature it describes.

@@ -50,7 +50,9 @@ Some grants reach further than their name suggests, so grant them with care:
 | `isOrgAdmin` | `(role: MembershipRole) => boolean` | `OWNER` or `ADMIN` |
 | `canManageEvents` | `(m: Membership \| null) => boolean` | Owner/admin event operations (broadcasts, attendance confirmation, details) |
 | `canPublishEvents` | `(m: Membership \| null) => boolean` | Publishing; same rule as `canManageEvents` |
-| `canManageWebhooks` | `(m: Membership \| null) => boolean` | Webhook endpoints, secrets, tests, delivery log |
+| `canManageWebhooks` | `(m: Membership \| null) => boolean` | Webhook endpoints, secrets, tests, delivery log (`webhooks.manage`: owners, admins and custom roles that include it) |
+| `canManageApiAccess` | `(m: Membership \| null) => boolean` | Machine API clients and credentials (`api.manage`, owner only, never in a custom role) |
+| `canManageIntegrations` | `(m: Membership \| null) => boolean` | Google Sheets and Notion syncs (`integrations.manage`, owners and admins only, never in a custom role) |
 | `canManageMembers`, `canDeleteOrg` | `(m: Membership \| null) => boolean` | Owner-only operations |
 | `isUserEmailVerified` | `(userId: string) => Promise<boolean>` | Mutation gates that need a verified inbox. It reads the database because the JWT can be stale |
 | `requireAuth` | `() => Promise<Session & { user: { id: string } }>` | Pages and actions that need a signed-in user. Redirects to `/login` |
@@ -61,6 +63,8 @@ Some grants reach further than their name suggests, so grant them with care:
 | `superAdminEmailFor` | `(userId: string) => Promise<string \| null>` | Checking super-admin identity without the MFA step |
 
 `canCreateEvent` is deprecated; use `canManageEvents`.
+
+The settings pages for these areas check their catalogue permission in their own layouts (`guardOrgPermission`), because the Settings layout admits anyone holding any settings permission. AI assistants (MCP) are governed by `mcp.manage` (owner only, checked by `lib/core/mcpSettings.ts` and the connected-members list), and an assistant connected through OAuth gets only the scopes the member's current permissions allow ([MCP server](/api/mcp#scopes-and-permissions)). Machine API clients have no membership at all: they act through explicit scopes, and the cores check those for an API-client actor ([Mutation cores](/architecture/mutation-cores#actors-people-and-api-clients)).
 
 ::: tip Redirect or return?
 The `require*` helpers call `redirect()` or `notFound()`, which suits pages. In Server Actions and cores, prefer resolving the organisation yourself, calling `getMembership` and returning a UI-safe `ActionResult` error. `requireBroadcastContext` in `lib/core/broadcasts.ts` shows this: unknown organisation gives "Organisation not found.", no `canManageEvents` gives "You do not have permission to email attendees.", and an event outside the organisation gives "Event not found.".

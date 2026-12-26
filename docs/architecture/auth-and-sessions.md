@@ -129,6 +129,8 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 | `app/actions/security.ts` | MFA enabled or disabled (revokes mobile sessions; `Session` rows are not deleted, the version check ends those web sessions and retention removes the rows later) |
 | `lib/core/accountSecurity.ts` | "Sign out everywhere" (web and mobile) |
 
+Each of these also revokes the person's AI assistant connections (MCP OAuth grants and unexchanged codes, `revokeMcpGrantsForUser` in `lib/core/mcpConnections.ts`) in the same transaction, and every grant is bound to the `sessionVersion` it was made under, so a bump ends it even without that call ([MCP server](/api/mcp#connected-apps-and-revocation)).
+
 `revokeAllSessionsForUser` shows the full shape: lock the `User` row `FOR UPDATE`, increment the version, delete pending MFA setup tokens and `Session` rows, mark mobile sessions revoked (`revokeUserMobileSessions`), and write `SESSIONS_REVOKED`, all in one transaction.
 
 ### Recent authentication
@@ -139,6 +141,8 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 - MFA enrol, confirm and disable, replacing recovery codes, and revoking sessions (`app/actions/security.ts`)
 - membership changes (`app/actions/membership.ts`)
 - API client management (`app/actions/api-clients.ts`)
+- giving AI assistants more access: turning MCP on or adding a tool group (`lib/core/mcpSettings.ts`); allowing an assistant through OAuth needs a fresh second factor instead when the account has two-step verification (`approveMcpAuthorization` in `lib/core/mcpOAuth.ts`)
+- connecting Google Sheets or Notion, starting a sync and adding columns to one (`lib/core/integrations.ts`, `lib/core/googleSheetsConnect.ts`, `lib/core/notionIntegration.ts`)
 - creating a webhook endpoint, changing its URL or event types, rotating its secret and turning it back on (`app/actions/webhooks.ts`)
 - the venue station PIN (`app/actions/checkin-station.ts`)
 

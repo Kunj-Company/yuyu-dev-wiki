@@ -63,7 +63,7 @@ Before writing, `commitCheckInProjectionTx` re-reads the event's check-in mode (
 
 Only on a real transition, after commit, it calls `publishTicketCheckedIn` and `emitWebhookEvent({ type: "checkin.created" })` (with a `day` for per-day events). The `...Tx` forms run inside a caller's transaction (walk-in admission uses this) and return an `afterCommit()` callback for those side effects. `commitUndoCheckInProjection` mirrors the commit: conditional clear, a `CHECK_IN_UNDONE` history row, then `checkin.undone`. Undoing the last check-in of a walk-in registration also deletes that registration inside the same transaction (see [Walk-in entry](/features/event-groups#walk-in-entry)); `commitUndoCheckInProjectionDetailed` reports `walkInRemoved`.
 
-`CheckInSource` is `"online" | "offline-sync" | "venue-station" | "mobile-scan" | "mobile-manual"` and must match the `CheckInEvent_known_source` CHECK constraint (and `RsvpDayCheckIn_known_source`, which also allows `enable-backfill`).
+`CheckInSource` is `"online" | "offline-sync" | "venue-station" | "mobile-scan" | "mobile-manual" | "api"` (`api` for a [machine API](/api/machine-api#writes) or MCP check-in, which also records `CheckInEvent.actorApiClientId`) and must match the `CheckInEvent_known_source` CHECK constraint (and `RsvpDayCheckIn_known_source`, which also allows `enable-backfill`).
 
 Callers apply `gateCheckInForStatus(status, force)` first to give the desk a useful message: `CONFIRMED` passes, `WAITLISTED` needs Override (`force`), `PENDING_APPROVAL` and `REJECTED` are blocked. The commit's `force` list is the database-level backstop.
 

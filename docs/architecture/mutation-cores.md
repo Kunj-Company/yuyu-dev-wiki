@@ -1,6 +1,6 @@
 # Mutation cores
 
-A mutation core is a server-only function in `lib/core/` that owns one business operation end to end: input validation, permission check, rate limit, transaction, audit record and webhook emission. The dashboard's Server Actions and the mobile API (`/api/mobile/v1`) both call the same core, so an approval, a check-in or a broadcast behaves identically whichever client sent it. If you change a rule, change it in the core and never in one surface. `AGENTS.md` makes this a project rule ("change behaviour here, not in one surface").
+A mutation core is a server-only function in `lib/core/` that owns one business operation end to end: input validation, permission check, rate limit, transaction, audit record and webhook emission. The dashboard's Server Actions, the mobile API (`/api/mobile/v1`) and the machine API's writes (`/api/v1`, also used by the MCP write tools) call the same core, so an approval, a check-in or a broadcast behaves identically whichever client sent it. If you change a rule, change it in the core and never in one surface. `AGENTS.md` makes this a project rule ("change behaviour here, not in one surface").
 
 ## Key files
 
@@ -9,6 +9,8 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 | `lib/core/*.ts` | The cores. Every file starts with `import "server-only"` |
 | `app/actions/*.ts` | Server Actions. For core-backed areas these are thin wrappers that read the session and call the core |
 | `app/api/mobile/v1/**/route.ts` | Mobile routes that call the same cores |
+| `lib/core/actor.ts` | `CoreActor`: a signed-in user or a machine API client ([below](#actors-people-and-api-clients)) |
+| `lib/api/v1/writes.ts` | Machine API writes, which call `...ForActor` cores with an API-client actor |
 | `lib/mobile/route.ts`, `lib/mobile/eventRoute.ts` | Mobile wrappers: bearer auth, per-user rate limit, event resolution |
 | `lib/mobile/http.ts` | `mobileOk`, `mobileError`, `mobileActionError` (maps a failed `ActionResult` to the mobile envelope) |
 | `app/actions/org.ts` | `ActionResult<T>` and `ActionErrorCode`, the return type of every core |
@@ -41,6 +43,10 @@ A mutation core is a server-only function in `lib/core/` that owns one business 
 | `walkInEntry.ts`, `walkInSettings.ts` | Walk-in preview and admission under the `Event` row lock; entry mode and door-station walk-in switches |
 | `groupPersonalData.ts` | Removing minors' and guardians' details and group answers after a group ends |
 | `accountProfile.ts`, `accountSecurity.ts` | Profile updates; "sign out everywhere" |
+| `events.ts` | Create, edit and publish events (`createEventForActor`, `updateEventForActor`, `publishEventForActor`) |
+| `integrations.ts`, `googleSheetsConnect.ts`, `notionIntegration.ts` | Integration syncs and connections ([Integrations](/features/integrations)) |
+| `mcpSettings.ts`, `mcpOAuth.ts`, `mcpConnections.ts` | MCP settings, OAuth for assistants and connected apps ([MCP server](/api/mcp)) |
+| `emailTemplateDrafts.ts` | Email template drafts saved by an assistant (`saveEmailTemplateDraftForActor`) |
 
 ## How it works
 
@@ -167,6 +173,23 @@ sequenceDiagram
 - **Context cores** (`crew.ts`, `judging.ts`, `judgingOps.ts`, parts of `teams.ts`, `eventGroups.ts`, `groupPersonalData.ts`) take an already-resolved context such as `OrganiserCrewContext`, `JudgingOrganiserContext` or `OrganiserGroupContext` (`{ organisationId, actorUserId }`). The caller authenticates, rate limits and resolves it first with `resolveOrganiserEvent` (`lib/core/teams.ts`), `resolveJudgingOrganiser` or `resolveJudgeContext` (`lib/judgingAccess.ts`), or, for event groups, the `gate()` in `app/actions/event-groups.ts` (`canManageEvents`), and returns `null` or an error when access is missing. In `app/actions/crew.ts` the action's `gate()` does that, then audits and revalidates around the core. The judging core writes its audit events inside its own transactions. Event-group cores return `GroupResult`, whose `fieldErrors` hold one message per field.
 - **Public cores** take no actor, because the person is not signed in: `bookGroupPasses(input, { userId, … })` and the manage-link functions in `groupPasses.ts` authenticate by the manage token (stored hashed) and apply the sign-up limits in the action. **Domain helpers** such as `admitWalkIn(eventId, code, actor, opts)` and `resolvePassScanCode(event, code)` take an already-resolved event; `checkin.ts` and the door station call them after their own permission checks.
 
+### Actors: people and API clients
+
+Roadmap item 7.1 let a machine API client perform some mutations (`lib/core/actor.ts`). A core that supports it takes a `CoreActor`:
+
+| Actor | Authorised by | Rate limited by | Audited as |
+| --- | --- | --- | --- |
+| `{ kind: "user", userId }` | The membership or event grant check the core has always made | Its usual per-account (and per-address) bucket | `actorUserId` |
+| `{ kind: "apiClient", apiClientId, organisationId, scopes }` | Its bound organisation plus one explicit write scope (`actorMayAct`, `missingScope`), never a membership | `apiMutation` per client (`isActorRateLimited`) | `actorApiClientId`, with `actorUserId` null (`actorAuditFields`) |
+
+- The existing `...ForUser(actorUserId, input)` functions stay as wrappers (`forSignedInUser`) that refuse a missing user and call `...ForActor` with a user actor, so the web, the dashboard and the mobile API behave exactly as before.
+- `resolveActorOrganisation` looks an organisation up by slug for a user, but for an API client only within its own organisation, so another tenant's slug answers like an unknown one.
+- An API client's change emails the guest only when it asks (`notify`); `reserveActorNotification` reserves one email from the client's daily `apiConfirmationEmail` allowance before the change and releases it if nothing was sent. A user's change always sends its email.
+- Check-ins by an API client record source `api` and `CheckInEvent.actorApiClientId`.
+- The cores with an API-client form today: `addManualRsvpForActor` and `cancelRegistrationForActor` (`rsvpAdmin.ts`), `approveRsvpForActor`, `rejectRsvpForActor` and `promoteFromWaitlistForActor` (`rsvpLifecycle.ts`), `checkInByRsvpIdForActor` and `undoCheckInForActor` (`checkin.ts`), `createEventForActor`, `updateEventForActor` and `publishEventForActor` (`events.ts`), and `saveEmailTemplateDraftForActor` (`emailTemplateDrafts.ts`).
+
+`tests/integration/core-api-actor.db.test.ts` drives these cores with an API-client actor.
+
 ### The `ActionResult` contract
 
 ```ts
@@ -190,7 +213,8 @@ export type ActionResult<T = void> =
 
 ## Invariants
 
-- **One rule, one place.** If web and mobile can both trigger a mutation, it goes through a core. Mobile mutations must never reimplement logic (`docs/MOBILE_API.md`, `AGENTS.md`).
+- **One rule, one place.** If web and mobile (or the machine API) can trigger a mutation, it goes through a core. Mobile and machine API mutations must never reimplement logic (`docs/MOBILE_API.md`, `AGENTS.md`).
+- **An API client is never a user.** Do not invent a user id for it; use `actorAuditFields` and `actorUserIdOf`, and keep the scope check in the core.
 - **Cores take `unknown` input and validate it.** Never trust a caller's types, because Server Actions are public HTTP endpoints.
 - **Resolve the tenant server-side, then re-read every row inside it.** Take an organisation slug, look it up, and query ids with `organisationId`/`eventId` predicates. An id from another organisation must look like "not found".
 - **Side effects after commit.** Realtime publishes and `emitWebhookEvent` run after the transaction commits and never throw (`lib/checkInMutations.ts`, `lib/rsvpCapacity.ts`). Email is enqueued inside the transaction as an outbox row.

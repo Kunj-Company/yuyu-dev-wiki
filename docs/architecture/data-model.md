@@ -22,7 +22,9 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models)
 | --- | --- |
 | Identity | `User`, `Account`, `Session` (server-side web sessions), `VerificationToken`, `MobileSession`, `MobileRefreshTokenHistory` |
 | Tenancy | `Organisation`, `Membership`, `OrganisationInvite`, `EventCollaborator`, `EventCollaboratorInvite` |
-| Machine access | `ApiClient`, `ApiClientScope`, `ApiCredential` |
+| Machine access | `ApiClient`, `ApiClientScope`, `ApiCredential`, `ApiIdempotencyKey` (stored write answers, [Machine API](/api/machine-api#idempotency)) |
+| AI assistants (MCP) | `OrganisationMcpSettings`, `McpUsageDay`, `McpOAuthClient`, `McpOAuthAuthorizationCode`, `McpOAuthGrant`, `McpOAuthRefreshTokenHistory`. See [MCP server](/api/mcp#data-model) |
+| Integrations | `IntegrationConnection`, `IntegrationSync`, `IntegrationSyncRow`, `IntegrationQuotaWindow`. See [Integrations](/features/integrations#data-model) |
 | Events and series | `Event`, `EventInvite`, `EventSeries`, `SeriesInvite`, `EventInstance`, `EventScheduleItem` |
 | Event website | `EventPage`, `EventPageSection`, `EventHighlight`, `EventVenue`, `EventVenueRoom`, `EventScheduleTrack`, `EventSession`, `EventSpeaker`, `EventSessionSpeaker`, `EventSponsor`, `EventFaq`, `EventResource` |
 | Registration | `RSVP`, `EventRegistrationForm`, `EventRegistrationField`, `RsvpAnswer`, `RsvpDeletionUndo` |
@@ -106,7 +108,12 @@ CHECK constraints (migration in brackets):
 | `Event_registration_cutoff_mode` | Not both `registrationClosesAt` and `registrationLeadMinutes` | `20260828120000_event_collaboration_schedules_cutoffs` |
 | `EventCollaborator_one_target`, `EventCollaboratorInvite_one_target`, `EventScheduleItem_one_target` | Exactly one of event or series | same |
 | `Event_manual_close_snapshot_mode` | Only one manual-close snapshot field set | `20261020000000_mobile_sessions` |
-| `CheckInEvent_known_action`, `CheckInEvent_known_source` | Action and source allow-lists. Source is now `online`, `offline-sync`, `venue-station`, `mobile-scan`, `mobile-manual` | `20260830010000_checkin_history_integrity`, widened in `20261020000000_mobile_sessions` |
+| `CheckInEvent_known_action`, `CheckInEvent_known_source` | Action and source allow-lists. Source is now `online`, `offline-sync`, `venue-station`, `mobile-scan`, `mobile-manual`, `api` | `20260830010000_checkin_history_integrity`, widened in `20261020000000_mobile_sessions` and `20270208040000_api_client_actor` |
+| `CheckInEvent_api_actor_source` | Only a row with source `api` names an API client (`actorApiClientId`) | `20270208040000_api_client_actor` |
+| `ApiIdempotencyKey_digest_length`, `ApiIdempotencyKey_response_shape`, `ApiIdempotencyKey_expiry_after_creation` | 32-byte key and request digests; status and body stored together; expiry after creation | `20270209070000_api_idempotency_keys` |
+| `Integration*_…_length`, `IntegrationSync_columns_count`, `IntegrationSync_failures_nonnegative`, `IntegrationSyncRow_version_positive`, `IntegrationQuotaWindow_used_nonnegative`, `IntegrationSync_target_state_length` | Label and error lengths, 1–60 columns, non-negative counters, target state at most 8,000 characters | `20270206180000_integrations_framework`, `20270207200400_notion_integration` |
+| `OrganisationMcpSettings_tool_groups_bounded`, `McpUsageDay_tool_shape`, `McpUsageDay_calls_not_negative` | At most 16 groups; tool name shape; non-negative counts | `20270208190000_mcp_server` |
+| `McpOAuthClient_auth_method`, `McpOAuthClient_secret_matches_method`, `McpOAuthClient_redirect_uris`, `McpOAuth*_scopes` | Known auth method; a secret exactly when the client is confidential; 1–10 redirect URIs; 1–32 scopes | `20270209110000_mcp_oauth` |
 | `OutboxMessage_state_shape`, `OutboxMessage_attempts_nonnegative` | `PROCESSING` has `lockedAt`, `SENT` has `sentAt`, others neither | `20260830030000_outbox_state_integrity` |
 | `AuditEvent_single_actor` | Not both a user and an API client actor | `20260827040000_machine_api_v1` |
 | `ApiCredential_secret_hash_length` | 32-byte secret digest | same |
@@ -186,6 +193,14 @@ All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md
 | `20270113000300_org_analytics_indexes` | Indexes `Event (organisationId, startDateTime)`, `RSVP (eventInstanceId, createdAt)` and `EventFeedbackResponse (formId, submittedAt)`, all `CREATE INDEX IF NOT EXISTS` |
 | `20270113000400_org_analytics_people_index` | Index `RSVP (attendeeKey, eventId)`, for new and returning people in organisation analytics |
 | `20270116000000_group_form_analytics` | `EventGroupFormDailyStat`, `EventGroupFormFieldDailyStat` (both cascade from `EventGroup`). No new columns, no enum values |
+| `20270206180000_integrations_framework` | `IntegrationProvider`, `IntegrationConnectionStatus`, `IntegrationSyncStatus` enums; `IntegrationConnection`, `IntegrationSync`, `IntegrationSyncRow` (`rsvpId` ON DELETE SET NULL), `IntegrationQuotaWindow` |
+| `20270207200100_check_in_recorded_at` | Nullable `CheckInEvent.recordedAt` with a UTC `now()` default (no backfill), for the machine API check-in feed; its index in `20270207200110_check_in_recorded_at_index` |
+| `20270207200400_notion_integration` | `InstanceSetting.notionClientId`, `notionClientSecretEncrypted`, `IntegrationSync.targetState` |
+| `20270208040000_api_client_actor` | `CheckInEvent.actorApiClientId` (ON DELETE SET NULL, with index) and the source `api` on `CheckInEvent` and `RsvpDayCheckIn` |
+| `20270208070000_google_sheets_sync` | `InstanceSetting.googleSheetsSyncEnabled` (default false) |
+| `20270208190000_mcp_server` | `OrganisationMcpSettings`, `McpUsageDay` |
+| `20270209070000_api_idempotency_keys` | `ApiIdempotencyKey` (unique `(apiClientId, keyHash)`, cascade from `ApiClient`) |
+| `20270209110000_mcp_oauth` | `McpOAuthClient`, `McpOAuthAuthorizationCode`, `McpOAuthGrant`, `McpOAuthRefreshTokenHistory`; every token stored as a hex SHA-256 digest |
 
 ## Conventions
 

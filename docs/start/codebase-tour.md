@@ -60,6 +60,8 @@ yuyu/
 | `api/uploads/[...key]` | Application-controlled asset delivery |
 | `api/instance-logo/[file]` | The instance logo for emails and share images |
 | `api/v1/` | [Machine API](/api/machine-api) |
+| `api/mcp/`, `oauth/authorize`, `.well-known/oauth-*` | [MCP server](/api/mcp) and its OAuth endpoints |
+| `api/integrations/{google-sheets,notion}` | OAuth start and callback routes for [integration syncs](/features/integrations) |
 | `api/mobile/v1/` | [Mobile API](/api/mobile-api) |
 | `api/health`, `api/health/db` | Liveness, and readiness behind `HEALTHCHECK_SECRET` |
 | `api/internal/outbox` | Scheduler trigger behind `CRON_SECRET` |
@@ -87,7 +89,9 @@ Business rules live here, not in components or actions.
 | `checkInDays.ts`, `checkInDayPicker.ts`, `checkInDayState.ts`, `dayCheckInSnapshot.ts` | Separate check-in for each day (`docs/DAILY_CHECK_IN.md`). `checkInDays.ts` is shared with the offline client |
 | `outbox.ts`, `outboxWorker.ts`, `deliveryTurn.ts`, `email/*`, `broadcastTemplate.ts`, `mailboxKey.ts` | Email. `deliveryTurn.ts` makes email and webhook deliveries take turns between organisations, `email/sendRate.ts` paces sending, `email/personName.ts` decides whether a name is printed, and `mailboxKey.ts` keys per-mailbox sign-up limits |
 | `webhooks/*` | Emit, delivery, signature, secrets, URL safety, payloads |
-| `api/v1/*` | Machine API credentials, scopes, handler, schemas |
+| `api/v1/*` | Machine API credentials, scopes, handler, schemas, readers, writes and idempotency |
+| `mcp/*` | MCP server: handler, tools, resources, settings, usage, OAuth |
+| `integrations/*` | Integration sync framework, worker, and the Google Sheets and Notion adapters |
 | `mobile/*`, `mobileAuth.ts` | Mobile API |
 | `eventDashboard/*` | Server-side loaders and the capability object for the event dashboard, including the Analytics tab's loaders (`eventDashboard/analytics.ts`) |
 | `orgAnalytics.ts`, `orgAnalyticsMetrics.ts`, `pageAnalytics/*`, `featureAdoption.ts` | Organisation analytics, cookieless page visit counting, and the super-admin Adoption page (see [Analytics](/features/analytics)) |

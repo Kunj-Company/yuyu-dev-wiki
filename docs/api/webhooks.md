@@ -1,6 +1,6 @@
 # Organisation webhooks
 
-Organisation owners and admins can register HTTPS endpoints that receive a signed `POST` shortly after something happens in their organisation: a registration, a status change, a check-in, a publish or cancellation, or a feedback submission. Delivery is asynchronous and durable. The request path only inserts queue rows after its transaction commits, and a one-minute delivery timer in every app process, beside the email outbox, sends them with retries. This page is for integrators who build a receiver and for contributors who change the emitter.
+Organisation owners, admins and members whose custom role includes **Manage webhooks** can register HTTPS endpoints that receive a signed `POST` shortly after something happens in their organisation: a registration, a status change, a check-in, a publish or cancellation, or a feedback submission. Delivery is asynchronous and durable. The request path only inserts queue rows after its transaction commits, and a one-minute delivery timer in every app process, beside the email outbox, sends them with retries. This page is for integrators who build a receiver and for contributors who change the emitter.
 
 ## Key files
 
@@ -8,7 +8,7 @@ Organisation owners and admins can register HTTPS endpoints that receive a signe
 | --- | --- |
 | `lib/webhooks/eventTypes.ts` | `WEBHOOK_EVENT_TYPES`, labels, `MAX_WEBHOOK_ENDPOINTS_PER_ORGANISATION` (10). Client-safe |
 | `lib/webhooks/payloads.ts` | Strict Zod DTOs for the envelope and every `data` shape |
-| `lib/webhooks/emit.ts` | `emitWebhookEvent` (fire and forget), `enqueueWebhookEvent`, `enqueueWebhookPing`, `newWebhookEventId` |
+| `lib/webhooks/emit.ts` | `emitWebhookEvent` (fire and forget; also marks the registration for its event's [integration syncs](/features/integrations)), `enqueueWebhookEvent`, `enqueueWebhookPing`, `newWebhookEventId` |
 | `lib/webhooks/delivery.ts` | Claim, sign, POST, retry, auto-disable (`deliverWebhookBatch`, `deliverWebhookNow`) |
 | `lib/webhooks/signature.ts` | `generateWebhookSecret`, `computeWebhookSignature`, `verifyWebhookSignature` |
 | `lib/webhooks/secrets.ts` | AES-256-GCM encryption of signing secrets |
@@ -21,7 +21,7 @@ Organisation owners and admins can register HTTPS endpoints that receive a signe
 
 ## Managing endpoints
 
-Endpoints are managed at **Settings → Webhooks** (`/dashboard/:orgSlug/settings/webhooks`). Only organisation `OWNER` and `ADMIN` roles qualify (`canManageWebhooks`). Members and event collaborators never do, whatever grants they hold.
+Endpoints are managed at **Settings → Webhooks** (`/dashboard/:orgSlug/settings/webhooks`). They need the catalogue permission `webhooks.manage` (`canManageWebhooks`): owners and admins hold it, and an owner can give it to a custom role ([Permissions](/architecture/permissions)). The `(list)` layout and the endpoint page check it with `guardOrgPermission` and `requireOrgPermission`, because the Settings layout alone admits anyone holding any settings permission. Event collaborators never qualify through their event grants. A refused action answers "You do not have permission to manage webhooks."
 
 | Property | Rule |
 | --- | --- |
@@ -43,7 +43,7 @@ Changes are audited as `WEBHOOK_ENDPOINT_CREATED`, `WEBHOOK_ENDPOINT_UPDATED`, `
 | --- | --- |
 | `registration.created` | Someone registers (confirmed, waitlisted or pending approval), or an organiser adds a guest. An event-group booking sends one per event it registers a pass for, as does adding events from the booking's manage page. The payload never identifies the pass, the booking or its contact. A parent registering their children sends one per person; children appear as ordinary registrations with the parent's email and no child marker |
 | `registration.status_changed` | Approve, decline (`REJECTED`), re-accept, waitlist promotion (manual or automatic), attendee cancellation (`CANCELLED`), organiser removal (`REMOVED`), or **Undo**. Whole-team and whole-family changes send one event per member |
-| `checkin.created` | An entrance check-in (desk, scan, door station, offline sync or mobile app) |
+| `checkin.created` | An entrance check-in (desk, scan, door station, offline sync, mobile app, or a [machine API](/api/machine-api#writes) or MCP write) |
 | `checkin.undone` | An entrance check-in is undone |
 | `event.published` | A standalone event goes live |
 | `event.cancelled` | A standalone event's status is set to cancelled |
@@ -227,6 +227,7 @@ Webhook URLs are entered by tenant admins, so Yuyu only sends to the public inte
 ## Invariants
 
 - **Emit only after commit.** Call `emitWebhookEvent` after the transaction that made the change has committed. It never throws and never blocks the caller. Emitting inside the transaction could announce a change that then rolls back.
+- **Emission also feeds integration syncs.** For `registration.*` and `checkin.*` emissions with an `rsvpId` (and no deleted-registration snapshot), `emitWebhookEvent` calls `markIntegrationRowsDirtyLater`, in the background. A new registration or check-in commit point that skips `emitWebhookEvent` would also leave Google Sheets and Notion copies stale.
 - **One delivery per endpoint and event.** `@@unique([endpointId, eventId])` on `WebhookDelivery` makes enqueueing idempotent and gives receivers a stable id.
 - **Payloads are strict DTOs.** Build `data` only through `lib/webhooks/payloads.ts`. The schemas are `.strict()`, so an extra field fails at build time rather than leaking.
 - **Never log or audit the URL path, query or secret.** The URL path can itself be a credential. Errors keep only a redacted summary.
@@ -241,7 +242,7 @@ To add an event type, follow [Add a webhook event](/guides/add-a-webhook-event).
 1. Add the type to `WEBHOOK_EVENT_TYPES` and `WEBHOOK_EVENT_LABELS` in `lib/webhooks/eventTypes.ts`.
 2. Add a strict `data` schema to `webhookDataSchemas` in `lib/webhooks/payloads.ts`, using no contact data and no tokens.
 3. Extend `WebhookEmission` and the payload builder in `lib/webhooks/emit.ts`.
-4. Call `emitWebhookEvent` after commit at each commit point. Current callers include `lib/rsvpCore.ts`, `lib/rsvpCapacity.ts`, `lib/teamUnits.ts`, `lib/checkInMutations.ts`, `lib/feedback.ts`, `lib/core/rsvpLifecycle.ts`, `lib/core/rsvpAdmin.ts`, `lib/core/rsvpCancel.ts`, `lib/core/crew.ts`, `lib/core/groupPasses.ts`, `lib/core/walkInEntry.ts` and `app/actions/event.ts`.
+4. Call `emitWebhookEvent` after commit at each commit point. Current callers are `lib/rsvpCore.ts`, `lib/rsvpCapacity.ts`, `lib/teamUnits.ts`, `lib/checkInMutations.ts`, `lib/feedback.ts`, `lib/core/rsvpLifecycle.ts`, `lib/core/rsvpAdmin.ts`, `lib/core/rsvpCancel.ts`, `lib/core/crew.ts`, `lib/core/groupPasses.ts`, `lib/core/walkInEntry.ts`, `lib/core/standaloneWalkIns.ts`, `lib/core/sponsorStaff.ts`, `lib/core/speakerPortal.ts`, `lib/core/speakerPortalPublic.ts` and `lib/core/events.ts` (publish and cancel). Because the machine API and MCP writes call the same cores with an API-client actor, they fire the same events as the dashboard.
 5. Add privacy and shape assertions to `tests/unit/webhooks.test.ts` and an emission case to `tests/integration/webhooks.db.test.ts`. Update `docs/WEBHOOKS.md`.
 
 ## Testing

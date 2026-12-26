@@ -1,6 +1,6 @@
 # Background jobs
 
-Yuyu has no separate worker service. Every Node.js app process starts two one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit and registration form counters into PostgreSQL and records a heartbeat, and the other delivers organisation webhooks from `WebhookDelivery`. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
+Yuyu has no separate worker service. Every Node.js app process starts one-minute in-process timers: one sends queued email from the `OutboxMessage` table at the configured send rate, purges expired operational rows, moves page visit and registration form counters into PostgreSQL and records a heartbeat; another delivers organisation webhooks from `WebhookDelivery`; and another runs the [integration sync](/features/integrations) pass (Google Sheets and Notion). Later roadmap features add their own passes beside these. Request handlers only enqueue rows (inside their own transaction) and never wait for SMTP or a webhook receiver. Every claim is a guarded row update, and the per-minute email allowance is shared through Redis, so any number of replicas, plus an optional external scheduler calling `POST /api/internal/outbox`, can run passes at the same time without double-sending or exceeding the rate.
 
 ## Key files
 
@@ -13,7 +13,9 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/email/transporter.ts` | `withPooledEmailTransport`: one SMTP login and connection per pass |
 | `lib/deliveryTurn.ts` | `markOrganisationsServed`: fair turns between organisations for email and webhooks |
 | `lib/webhooks/delivery.ts` | `deliverWebhookBatch`, claim with `FOR UPDATE SKIP LOCKED`, turns, retry schedule, slow replies, auto-disable |
-| `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit |
+| `lib/webhooks/emit.ts` | `emitWebhookEvent`: queue rows after a commit, and mark registrations for integration syncs |
+| `lib/integrations/worker.ts` | `runIntegrationSyncBatch`: claim due syncs, refresh tokens, write and delete outside rows ([Integrations](/features/integrations#the-sync-worker)) |
+| `lib/mcp/oauth/cleanup.ts` | `purgeMcpOAuthData`, called from retention |
 | `lib/retention.ts` | `purgeExpiredOperationalData` |
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
@@ -53,8 +55,9 @@ sequenceDiagram
 
 - The **email timer** calls `runOutboxScheduler({ webhooks: false })` and skips a tick while the previous pass is still running.
 - The **webhook timer** calls `runWebhookPass()`. Only one webhook pass runs per process: a second caller shares the running pass (`globalThis.__yuyuWebhookPass`). Slow receivers can take most of a minute, so webhooks never delay email or the next email pass.
+- The **integration timer** calls `runIntegrationPass()`, which runs `runIntegrationSyncBatch()` once per process at a time (`globalThis.__yuyuIntegrationPass`) within a 40-second budget. Claims use `FOR UPDATE SKIP LOCKED` with a 5-minute lease and take turns between organisations (`DeliveryTurn`, queue `integration`); request budgets per provider and per connection are shared by all replicas in `IntegrationQuotaWindow`. A failed pass goes to `logOpsError` and never touches email or webhooks.
 
-`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
+`POST /api/internal/outbox` runs `runOutboxScheduler()` with webhooks and the integration pass in the same call, beside the email drain. Failures go to `logOpsError`. Heartbeat writes are wrapped in `.catch()`, so a heartbeat-table problem never stops delivery. Broadcast cores also call `startOutboxWorker()` after queueing, which is a no-op once started.
 
 ### Email outbox
 
@@ -117,6 +120,10 @@ Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 | `MobileRefreshTokenHistory` | Its session is revoked or past its refresh expiry, or the row was rotated away more than 60 days ago (the refresh-token lifetime) |
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
+| `ApiIdempotencyKey` | `expiresAt < now` (24 hours after the first request with the key; [Machine API](/api/machine-api#idempotency)) |
+| `McpUsageDay` | Older than 90 days (`mcpUsageCutoff`) |
+
+After the transaction, `purgeMcpOAuthData` ([MCP server](/api/mcp)) deletes MCP authorization codes a day after they expire, grants that can no longer be refreshed and revoked grants after 30 days, and assistant registrations never used within a day or unused for 90 days that hold no grant or code. Its failure is logged and never fails the pass.
 
 After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing references and that are more than a day old. It runs at most hourly per process, 200 keys at a time, and its failure never fails the pass. Replacing or clearing an image also releases the old file right after the save (`releaseUploads`), and deleting an organisation deletes its files (`purgeOrganisationUploads`). A file still referenced anywhere is kept. This is why the app's storage credentials need delete permission.
 
