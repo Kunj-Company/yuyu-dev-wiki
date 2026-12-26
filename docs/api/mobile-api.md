@@ -160,7 +160,7 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `POST` | `/me/push-devices` | Auth | Register this phone: `platform` (`android` or `ios`), `token`, optional `deviceName`. Idempotent; `409 CONFLICT` when the channel is off. `pushDevice` limit (1.10.0) |
 | `PATCH`, `DELETE` | `/me/push-devices/:deviceId` | Auth | Set the categories a device turned off, or remove it. Another account's device is `NOT_FOUND` (1.10.0) |
 
-`GET /me` lists only the grants the app can act on: the web-only grants (`REVIEW_PROPOSALS`, `MANAGE_SPEAKERS`, among others) are left out of `collaborations`, and a grant made only of them opens no organiser route (`lib/mobile/permissions.ts`).
+`GET /me` lists only the grants the app can act on: the web-only grants (`JUDGE`, `MANAGE_VOLUNTEERS`, `MANAGE_SPONSORS`, `REVIEW_PROPOSALS` and `MANAGE_SPEAKERS`) are left out of `collaborations`, and a grant made only of them opens no organiser route (`lib/mobile/permissions.ts`).
 
 ### Public
 

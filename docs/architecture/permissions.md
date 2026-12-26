@@ -27,7 +27,7 @@
 
 | Who | Can do |
 | --- | --- |
-| `OWNER` | Every catalogue permission, including the owner-only ones: `members.roles` (roles and custom roles), `api.manage`, `mcp.manage`, `org.retention`, `org.delete` |
+| `OWNER` | Every catalogue permission, including the owner-only ones: `members.roles` (roles and custom roles), `api.manage`, `mcp.manage`, `org.retention`, `org.transferOwnership`, `org.delete` |
 | `ADMIN` | Every permission except the owner-only ones: events (`events.create`, `events.manage`, `events.publish`, `events.collaborators`), guests, emails, exports, analytics, inviting and removing members, webhooks, email templates, integrations |
 | `MEMBER` | `org.view`: opens every event dashboard read-only, and acts on an event only through a grant or a custom role |
 | `MEMBER` with a custom role | `org.view` plus the role's grantable permissions. A custom role can never include an owner-only permission, `events.collaborators` or `integrations.manage`, so it never reaches more than an admin ([Custom roles](/features/custom-roles)) |

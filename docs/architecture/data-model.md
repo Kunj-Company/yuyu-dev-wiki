@@ -1,6 +1,6 @@
 # Data model
 
-Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
+Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (138 models) and an ordered set of hand-reviewed migrations in `prisma/migrations/`. The schema file is authoritative for fields, relations and cascades, so don't infer them from a component. The migrations add what Prisma cannot express: CHECK constraints, partial unique indexes and audit triggers. These database rules are the last integrity layer under the application's own checks, so a buggy or bypassed code path still cannot write a malformed row.
 
 ## Key files
 
@@ -21,7 +21,7 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models)
 | Area | Models |
 | --- | --- |
 | Identity | `User`, `Account`, `Session` (server-side web sessions), `VerificationToken`, `MobileSession`, `MobileRefreshTokenHistory` |
-| Tenancy | `Organisation`, `Membership`, `OrganisationInvite`, `EventCollaborator`, `EventCollaboratorInvite` |
+| Tenancy | `Organisation`, `Membership`, `OrganisationInvite`, `EventCollaborator`, `EventCollaboratorInvite`, `OrganisationRole` (custom roles), `CollaboratorPreset` (saved co-organiser grants). See [Custom roles](/features/custom-roles) |
 | Machine access | `ApiClient`, `ApiClientScope`, `ApiCredential`, `ApiIdempotencyKey` (stored write answers, [Machine API](/api/machine-api#idempotency)) |
 | AI assistants (MCP) | `OrganisationMcpSettings`, `McpUsageDay`, `McpOAuthClient`, `McpOAuthAuthorizationCode`, `McpOAuthGrant`, `McpOAuthRefreshTokenHistory`. See [MCP server](/api/mcp#data-model) |
 | Integrations | `IntegrationConnection`, `IntegrationSync`, `IntegrationSyncRow`, `IntegrationQuotaWindow`. See [Integrations](/features/integrations#data-model) |
@@ -29,10 +29,12 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models)
 | Event website | `EventPage`, `EventPageSection`, `EventHighlight`, `EventVenue`, `EventVenueRoom`, `EventScheduleTrack`, `EventSession`, `EventSpeaker`, `EventSessionSpeaker`, `EventSponsor`, `EventFaq`, `EventResource` |
 | Registration | `RSVP`, `EventRegistrationForm`, `EventRegistrationField`, `RsvpAnswer`, `RsvpDeletionUndo` |
 | Event groups and passes | `EventGroup`, `EventGroupField`, `PassBooking`, `Pass`, `PassAnswer` |
-| Teams and crew | `Team`, `TeamSeekerProfile`, `TeamJoinRequest`, `EventCrewMember`, `EventCrewJoinLink` |
+| Teams and crew | `Team`, `TeamSeekerProfile`, `TeamJoinRequest`, `EventCrewMember`, `EventCrewJoinLink`, `CrewShift`, `CrewShiftAssignment` ([Volunteer shifts](/features/volunteer-shifts)) |
+| Sponsors | `EventSponsorContact`, `EventSponsorRevision`, `EventSponsorDeliverable`, `EventSponsorDeliverableSubmission`, `SponsorLead`, `EventSponsorDailyStat` (the sponsor report's daily counts). Staff passes are `RSVP` rows with `sponsorId`. See [Sponsor portal](/features/sponsor-portal) |
 | Hackathon judging | `Submission`, `SubmissionLink`, `JudgingCriterion`, `JudgeAssignment`, `JudgeScore`, `JudgeReview`, `EventAward`, `EventAwardWinner` |
-| Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList` (also session lists, `sessionId`), `CheckInListRecord`, `CheckInListEvent` |
-| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn`, `OrganisationEmailTemplate` |
+| Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList` (also session lists, `sessionId`), `CheckInListRecord`, `CheckInListEvent`, `EventDoorRegistration` ([door registration QR](/features/walk-ins)) |
+| Badges, wallet and push | `EventBadgeDesign`, `BadgePrint`, `BadgePrintItem` ([Badges](/features/badges)), `WalletPass`, `WalletPassToken`, `WalletDeviceRegistration` ([Wallet passes](/features/wallet-passes)), `PushSubscription`, `PushMessage` ([Push notifications](/features/push-notifications)) |
+| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn`, `OrganisationEmailTemplate`, `OrganisationEmailTemplateDraft` (drafts saved by AI assistants, never sent; [MCP server](/api/mcp)) |
 | Email preferences and bounces | `EmailPreference` (opt-outs), `EmailSuppression`, `EmailSoftBounce`, `EmailDeliveryDay`, `EmailSendRecord`, `EmailBounceMailboxState`, `EmailFeedbackReceipt`, `EmailProviderWebhook`. Rows about an address are keyed by an HMAC of it (`emailKey`), never the address. See [Email preferences](/features/email-preferences) and [Bounces and complaints](/features/email-bounces) |
 | Privacy | `RetentionState` (retention policy notices and progress). Every model is classified in the [personal data registry](/features/personal-data) |
 | Programme and speakers | `AgendaItem` (personal agenda stars), `EventNowScreen` ("Now and next" notice and display link), `SpeakerCall`, `SpeakerCallFormat`, `SpeakerCallField`, `SpeakerProposal`, `ProposalSpeaker`, `ProposalAnswer`, `ProposalReview` (call for speakers), `EventSpeakerRevision`, `EventSpeakerQuestion`, `EventSpeakerAnswer` (speaker portal). See [Call for speakers](/features/call-for-speakers) and [Speaker portal](/features/speaker-portal) |
@@ -268,6 +270,7 @@ All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md
 | `20270209060000_proposal_decisions` | `ProposalDecision` enum; `SpeakerProposal.decision`, `decisionSentAt`, `respondedAt`, `responseTokenHash` |
 | `20270209080000_push_notifications` | `PushSubscription`, `PushMessage`, `InstanceSetting.webPush*` columns. No enum values |
 | `20270209100000_sponsor_report` | `EventSponsor.reportShared`, `EventSponsorDailyStat`, `EventPageDailyStat.sponsorSectionViews` |
+| `20270210040000_email_template_drafts` | `OrganisationEmailTemplateDraft` (one per organisation and kind, cascading from `Organisation`; `savedByApiClientId` set null when the client is deleted). See [MCP server](/api/mcp) |
 | `20270210050000_speaker_portal` | `SpeakerRevisionStatus` enum; `MANAGE_SPEAKERS` added to `EventPermission`; `EventSpeaker.email`, `portalTokenHash`, `invitedAt`, `lastOpenedAt`; `EventSessionSpeaker.confirmedAt`; `EventResource.speakerId`, `fileName`, `fileSize`; `EventPage.speakerEditsLive` (default false), `speakerTickets` (default true); `RSVP.speakerId`; `EventSpeakerRevision`, `EventSpeakerQuestion`, `EventSpeakerAnswer` |
 | `20270210180000_push_app_channels` | `InstanceSetting.fcm*` and `apns*` columns. No enum values |
 | `20270206180000_integrations_framework` | `IntegrationProvider`, `IntegrationConnectionStatus`, `IntegrationSyncStatus` enums; `IntegrationConnection`, `IntegrationSync`, `IntegrationSyncRow` (`rsvpId` ON DELETE SET NULL), `IntegrationQuotaWindow` |

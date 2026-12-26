@@ -419,7 +419,7 @@ The events in an event group register only through the group page's form, so the
 
 - **Headline numbers**: organisations with events, and those with an event or series date in the last 30 days; events in the last 90 days; active organisers (distinct people with audited organisation actions in the last 7 and 28 days); and Yuyu app users in the last 30 days.
 - **Page visit counting**: whether it is on now, read straight from `InstanceSetting`, with a link to the switch in Settings.
-- **Features**: for 18 event features and 4 organisation-wide ones, the organisations that have used each, their share, and use in the last 90 days. The event features include **Page visits counted**: an event with at least one `EventPageDailyStat` row.
+- **Features**: for 40 event features and 23 organisation-wide ones (`lib/featureAdoption.ts`; the 2027 roadmap added most of them, from **Listed for search engines** to **AI assistants (MCP)**), the organisations that have used each, their share, and use in the last 90 days. The event features include **Page visits counted**: an event with at least one `EventPageDailyStat` row.
 
 Drafts and cancelled events are left out. See [Super admin](/features/super-admin).
 

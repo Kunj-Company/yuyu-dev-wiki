@@ -22,7 +22,7 @@ Organisations can choose to remove guests' personal details a set time after eac
 
 | Where | Who | Setting | Values | Default |
 | --- | --- | --- | --- | --- |
-| Organisation → Settings → **Retention** | Owner (`org.retention`, owner-only; admins see it read-only) | Guests' personal details | off, 3, 6, 12, 24 or 36 months after an event ends | off |
+| Organisation → Settings → **Retention** | Owner (`org.retention`, owner-only; admins and custom roles with `org.settings` see it read-only) | Guests' personal details | off, 3, 6, 12, 24 or 36 months after an event ends | off |
 | | | Registration answers (may go sooner) | with the rest, 1, 3, 6, 12, 24 or 36 months, never longer than the above | with the rest |
 | | | Feedback free text | keep, 1, 3, 6, 12, 24 or 36 months | keep |
 | Event → Settings → **Retention** | Owners and admins (`events.manage`) | A shorter period for this event | follow the organisation, or 1 to 36 months, never longer than the organisation's | follow |

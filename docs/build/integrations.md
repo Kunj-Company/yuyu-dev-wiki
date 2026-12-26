@@ -76,7 +76,7 @@ done
 
 ### 3. A typed client in TypeScript
 
-Types follow `eventDtoSchema` and `participantDtoSchema` in `lib/api/v1/schemas.ts`, as listed in [Machine API](/api/machine-api#response-examples). The client retries `429` after the `Retry-After` header and retries server errors with backoff. It never retries `4xx` other than `429`, because those will not change.
+Types follow `eventDtoSchema` and `participantDtoSchema` in `lib/api/v1/schemas.ts`, as described in [Machine API](/api/machine-api#event-fields). The client retries `429` after the `Retry-After` header and retries server errors with backoff. It never retries `4xx` other than `429`, because those will not change.
 
 ```ts
 // yuyu-client.ts

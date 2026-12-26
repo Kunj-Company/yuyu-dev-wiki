@@ -191,13 +191,18 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
 | Registration dialog after the last place | | `registration-dialog` | `redesign-journeys` (tightened) |
 | Guest answer filter, Zod in the browser | | `saved-views`, `zod-browser-jitless` | `guest-answer-filter` |
+
+The 2027 roadmap release came with these suites (the API, assistant and integration suites follow in their own table):
+
+| Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) | E2E (`*.spec.ts`) |
+| --- | --- | --- | --- |
 | Organisation email templates and the agent reference | `email-templates` | `email-templates`, `email-template-senders`, `agent-email-template-guide` | `email-templates` |
 | Unsubscribe and email preferences | `email-preferences`, `email-preferences-ui` | `email-categories`, `email-unsubscribe-token`, `email-unsubscribe-route`, `email-unsubscribe-senders`, `email-unsubscribe-templates`, `outbox-email-preferences`, `email-preferences-page` | `email-preferences`, `email-unsubscribe` |
 | Bounces and complaints | `email-bounces`, `email-bounce-mailbox`, `email-provider-events` | `email-bounce-classification`, `outbox-email-bounces`, `email-verp`, `email-bounce-reports`, `bounce-mailbox-poll`, `bounce-mailbox-actions`, `email-provider-events`, `email-provider-events-route`, `email-provider-webhook-actions`, `email-suppression-actions` | `email-bounces` |
 | Personal data registry | `personal-data-registry`, `account-export-bookings`, `group-personal-data` | `personal-data-registry`, `account-data-export` | |
 | Account deletion, email change, guests' data | `account-deletion`, `account-email-change`, `guest-data` | `account-lifecycle-mail`, `guest-data` | `account-deletion`, `guest-data` |
 | Retention policies | `retention-policies` | `retention-policy`, `retention-notice-email`, `retention` | `retention-policies` |
-| Structured data (2027 roadmap) | `structured-data` | `structured-data` | `event-structured-data` |
+| Structured data | `structured-data` | `structured-data` | `event-structured-data` |
 | Calendar feeds | `calendar-feeds`, `calendar-feed-recovery` | `calendar-feeds`, `proxy-calendar-feeds`, `ticket-calendar-route` | `calendar-feeds` |
 | Followers | `organisation-followers` | `followers`, `email-unsubscribe-route` | `org-followers` |
 | Share kits | `share-kits` | `share-kits`, `share-kit-routes` | `share-kits` |
@@ -206,8 +211,15 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Now and next screen | `now-screen` | `now-screen`, `kiosk-path` | `now-screen` |
 | Call for speakers | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` |
 | Speaker portal | `speaker-portal` | `speaker-portal`, `speaker-portal-actions`, `speaker-portal-routes` | `speaker-portal` |
+| Permission catalogue and custom roles | `permission-catalogue`, `custom-roles` | `permission-catalogue` (also fails on a new direct role comparison), `custom-roles` | `custom-roles` |
+| On-the-spot registration | `standalone-walk-ins` | `standalone-walk-ins` | `standalone-walk-ins` |
+| Shared badge designs and bulk printing | `badge-designs`, `badge-prints` | `badge-design`, `badge-print` | `badge-designs`, `bulk-badge-print` |
+| Wallet passes and live updates | `wallet-passes`, `wallet-pass-updates` | `wallet-passes`, `wallet-pass-updates`, `wallet-email`, `wallet-test-certificates` | `wallet-passes` |
+| Push notifications | `push-notifications`, `push-mobile` | `push-notifications`, `push-app-channels` | `push-notifications`, `push-app-settings` |
+| Volunteer shifts | `crew-shifts` | `crew-shifts` | `volunteer-shifts` |
+| Sponsor portal, staff passes, leads and report | `sponsor-portal`, `sponsor-staff`, `sponsor-leads`, `sponsor-report` | `sponsor-portal`, `sponsor-portal-routes`, `sponsor-staff`, `sponsor-leads`, `sponsor-report` | `sponsor-portal`, `sponsor-staff`, `sponsor-leads`, `sponsor-report` |
 
-The 2027 roadmap's API, assistant and integration features came with these suites:
+The API, assistant and integration features of the 2027 roadmap came with these suites:
 
 | Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) | E2E (`*.spec.ts`) |
 | --- | --- | --- | --- |

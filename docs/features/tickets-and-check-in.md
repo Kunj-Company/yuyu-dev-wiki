@@ -158,7 +158,7 @@ Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `C
 
 ### Badge printing
 
-`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the `{{team}}` merge field (`ID_CARD_TEAM_MERGE_FIELD`). Each desk keeps a working copy of the design in its browser, and **Save for all desks** makes it the event's shared design (`EventBadgeDesign`), which every desk and the PIN door station print with. **Print badges in bulk** prints filtered print runs of up to 5,000 badges. Both are on [Badges & bulk printing](/features/badges). The QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
+`lib/idCardPrint.ts` holds the print model: templates (Classic, Bold, Minimal), `ID_CARD_PAPER_PRESETS` (A6 and other stocks), `fitTextSizePt` for shrinking long names, `normalizeIdCardPrintSettings`, and the <code v-pre>{{team}}</code> merge field (`ID_CARD_TEAM_MERGE_FIELD`). Each desk keeps a working copy of the design in its browser, and **Save for all desks** makes it the event's shared design (`EventBadgeDesign`), which every desk and the PIN door station print with. **Print badges in bulk** prints filtered print runs of up to 5,000 badges. Both are on [Badges & bulk printing](/features/badges). The QR is generated locally. For a pass registration the badge QR is the pass scan code (`badgeQrValue`), so the badge works at every event in the group. Fast scan skips badge printing.
 
 ### Door analytics
 
