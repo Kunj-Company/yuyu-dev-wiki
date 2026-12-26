@@ -106,7 +106,7 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Bulk kind** | A kind sent to a whole audience. Claimed after transactional kinds | `BULK_OUTBOX_KINDS` |
 | **Account email** | Password reset, email verification, collaborator invitations, the new address's confirmation link, the Keep my account link and the guests' data link. Claimed before all other email | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
 | **Sending rate** | Emails per minute for the whole instance (default 20), shared by every replica through Redis. Set in Super admin → Settings or `EMAIL_SEND_RATE_PER_MINUTE` | `InstanceSetting.emailSendRatePerMinute`, `lib/email/sendRate.ts` |
-| **Delivery turn** | When the email or webhook queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail | `DeliveryTurn`, `lib/deliveryTurn.ts` |
+| **Delivery turn** | When the email, webhook or integration sync queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail | `DeliveryTurn`, `lib/deliveryTurn.ts` |
 | **Capability email** | An outbox row carrying a raw bearer token. Deleted after delivery, expiry or terminal failure | `lib/outbox.ts` |
 | **Heartbeat** | The worker's last start and success times, used to detect a stalled outbox | `OperationalHeartbeat` |
 | **Broadcast** | An organiser email to a chosen set of registrations, delivered as one outbox message per recipient | `EventBroadcast`, `EventBroadcastDraft` |
@@ -118,9 +118,16 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **VERP** | A per-message envelope sender (`<local>+<outboxId>.<mac>@<domain>`) that lets a bounce report name the message it is about | `lib/email/verp.ts` |
 | **Organisation email template** | An organisation's own layout or content for one email kind. Falls back to Yuyu's email on any failure | `OrganisationEmailTemplate`, `lib/emailTemplates/` |
 | **Organisation webhook** | A signed HTTP callback for event activity, SSRF-checked | `WebhookEndpoint`, `WebhookDelivery`, `lib/webhooks/` |
-| **Machine API** | `/api/v1`. Tenant-bound bearer credentials with explicit scopes | `ApiClient`, `ApiCredential`, `ApiClientScope` |
+| **Machine API** | `/api/v1`. Tenant-bound bearer credentials with explicit scopes; reads and idempotent writes | `ApiClient`, `ApiCredential`, `ApiClientScope` |
+| **API-client actor** | A machine API client performing a core mutation: authorised by its organisation and a write scope, audited as `actorApiClientId` | `ApiClientActor`, `lib/core/actor.ts` |
+| **Idempotency key** | The `Idempotency-Key` a machine API write (or `idempotencyKey` an MCP write tool) carries, so a retry replays the first answer instead of changing data twice | `ApiIdempotencyKey`, `lib/api/v1/idempotency.ts` |
+| **MCP server** | `/api/mcp`, where AI assistants call tools that wrap the machine API for one organisation | `lib/mcp/`, `OrganisationMcpSettings` |
+| **Tool group** | A set of MCP tools the owner allows, for example `registrations` or the "changes data" group `check_in_changes` | `MCP_TOOL_GROUPS` in `lib/mcp/tools.ts` |
+| **Connected app** | An AI assistant a member connected through OAuth; it acts as that member in one organisation | `McpOAuthGrant`, `/account/connected-apps` |
+| **Integration sync** | A copy of one event's registrations kept in a Google spreadsheet or Notion database | `IntegrationConnection`, `IntegrationSync`, `lib/integrations/` |
+| **Resync** | Rewriting a sync's header and every row from Yuyu; also restarts a stopped sync | `IntegrationSync.resyncRequestedAt` |
 | **Mobile API** | `/api/mobile/v1`. User-identity tokens for the Yuyu apps | `MobileSession`, `lib/mobile/` |
-| **Core** | A mutation function shared by Server Actions and the mobile API | `lib/core/` |
+| **Core** | A mutation function shared by Server Actions, the mobile API and machine API writes | `lib/core/` |
 | **Saved view** | Named filters on a paged dashboard list. Never an access grant | `SavedView`, `SavedViewSurface` |
 | **Push device** | A browser or phone that turned notifications on, with its own muted categories. Its endpoint or token is encrypted | `PushSubscription`, `lib/core/push.ts` |
 | **Push message** | One notification for one device, delivered by the push worker outside the email outbox | `PushMessage`, `lib/push/worker.ts` |

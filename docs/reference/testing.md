@@ -207,6 +207,16 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Call for speakers | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` | `speaker-call`, `proposal-review`, `proposal-decisions` |
 | Speaker portal | `speaker-portal` | `speaker-portal`, `speaker-portal-actions`, `speaker-portal-routes` | `speaker-portal` |
 
+The 2027 roadmap's API, assistant and integration features came with these suites:
+
+| Area | Integration suites (`*.db.test.ts`) | Unit tests (`*.test.ts`) | E2E (`*.spec.ts`) |
+| --- | --- | --- | --- |
+| Machine API reads | `api-v1-reads`, `api-v1-reads-people` | `api-v1-contract`, `api-registrations`, `api-feedback-summary` | `api-access-scopes` |
+| Machine API writes and the API-client actor | `api-v1-writes`, `core-api-actor` | `api-v1-writes`, `api-v1-contract` | `api-access-scopes` |
+| MCP server and tools | `mcp-server`, `mcp-write-tools` | `mcp-server`, `mcp-handler-failures`, `mcp-write-tools`, `mcp-write-tool-calls` | `mcp-settings`, `mcp-write-tools` |
+| MCP OAuth | `mcp-oauth` | `mcp-oauth`, `mcp-oauth-authorize-page` | `mcp-oauth` |
+| Integrations, Google Sheets, Notion | `integrations`, `google-sheets-sync`, `notion-integration` | `integrations-framework`, `google-sheets-sync`, `notion-integration` | `integrations`, `google-sheets-sync` (runs in the `instance-settings` project) |
+
 The organisation analytics tab timing is measured by `tests/perf/org-analytics.perf.ts` against a seeded `PERF_DATABASE_URL` (see "Organisation analytics" in `docs/PERFORMANCE.md`); like the other perf files it is not part of the unit or integration suites.
 
 ## Flaky tests

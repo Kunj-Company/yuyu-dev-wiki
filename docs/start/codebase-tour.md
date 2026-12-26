@@ -66,6 +66,8 @@ yuyu/
 | `api/uploads/[...key]` | Application-controlled asset delivery |
 | `api/instance-logo/[file]` | The instance logo for emails and share images |
 | `api/v1/` | [Machine API](/api/machine-api) |
+| `api/mcp/`, `oauth/authorize`, `.well-known/oauth-*` | [MCP server](/api/mcp) and its OAuth endpoints |
+| `api/integrations/{google-sheets,notion}` | OAuth start and callback routes for [integration syncs](/features/integrations) |
 | `api/mobile/v1/` | [Mobile API](/api/mobile-api) |
 | `api/health`, `api/health/db` | Liveness, and readiness behind `HEALTHCHECK_SECRET` |
 | `api/internal/outbox` | Scheduler trigger behind `CRON_SECRET` |
@@ -97,7 +99,9 @@ Business rules live here, not in components or actions.
 | `email/categories.ts`, `email/emailKey.ts`, `email/unsubscribeToken.ts`, `email/unsubscribeLinks.ts`, `email/preferences.ts`, `email/suppressions.ts`, `email/bounce*.ts`, `email/verp.ts`, `email/messageReference.ts`, `email/providerEvents/*` | Email categories, unsubscribe and opt-outs, bounce and complaint handling (see [Email preferences](/features/email-preferences) and [Bounces and complaints](/features/email-bounces)) |
 | `personalData/*`, `retention/*`, `guestData/rules.ts`, `accountLifecycleMail.ts`, `accountDataExport.ts` | Privacy: the personal data registry and its runners, retention policies, guests' data requests, account deletion and email change mail, the personal export (see [Personal data registry](/features/personal-data)) |
 | `webhooks/*` | Emit, delivery, signature, secrets, URL safety, payloads |
-| `api/v1/*` | Machine API credentials, scopes, handler, schemas |
+| `api/v1/*` | Machine API credentials, scopes, handler, schemas, readers, writes and idempotency |
+| `mcp/*` | MCP server: handler, tools, resources, settings, usage, OAuth |
+| `integrations/*` | Integration sync framework, worker, and the Google Sheets and Notion adapters |
 | `mobile/*`, `mobileAuth.ts` | Mobile API |
 | `eventDashboard/*` | Server-side loaders and the capability object for the event dashboard, including the Analytics tab's loaders (`eventDashboard/analytics.ts`) |
 | `orgAnalytics.ts`, `orgAnalyticsMetrics.ts`, `pageAnalytics/*`, `featureAdoption.ts` | Organisation analytics, cookieless page visit counting, and the super-admin Adoption page (see [Analytics](/features/analytics)) |

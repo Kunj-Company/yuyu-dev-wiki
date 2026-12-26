@@ -71,6 +71,8 @@ Every organisation-level check names one catalogue permission. There is no role-
 | `requireSuperAdmin`, `requireSuperAdminMfa` | `() => Promise<Session & …>` | Super-admin pages and actions. Unauthorised users get `notFound()` |
 | `superAdminEmailFor` | `(userId: string) => Promise<string \| null>` | Checking super-admin identity without the MFA step |
 
+The settings pages for these areas check their catalogue permission in their own layouts (`guardOrgPermission`), because the Settings layout admits anyone holding any settings permission. AI assistants (MCP) are governed by `mcp.manage` (owner only, checked by `lib/core/mcpSettings.ts` and the connected-members list), and an assistant connected through OAuth gets only the scopes the member's current permissions allow ([MCP server](/api/mcp#scopes-and-permissions)). Machine API clients have no membership at all: they act through explicit scopes, and the cores check those for an API-client actor ([Mutation cores](/architecture/mutation-cores#actors-people-and-api-clients)).
+
 ::: tip Redirect or return?
 The `require*` helpers call `redirect()` or `notFound()`, which suits pages. In Server Actions and cores, prefer resolving the organisation yourself, calling `getMembership` and `hasOrgPermission`, and returning a UI-safe `ActionResult` error. `requireBroadcastContext` in `lib/core/broadcasts.ts` shows this: unknown organisation gives "Organisation not found.", no `guests.email` gives "You do not have permission to email attendees.", and an event outside the organisation gives "Event not found.".
 :::

@@ -11,8 +11,10 @@ flowchart LR
     P["Mobile API<br/>/api/mobile/v1"]
     W["Webhooks<br/>signed POST"]
     E["Embed<br/>/embed/org/event"]
+    C["MCP server<br/>/api/mcp"]
   end
-  S["Your server or script"] -->|"bearer credential, read only"| M
+  S["Your server or script"] -->|"bearer credential and scopes"| M
+  AI["An AI assistant"] -->|"API credential or OAuth as a member"| C
   A["Your client app"] -->|"user session tokens"| P
   W -->|"events as they happen"| R["Your receiver"]
   H["Your website"] -->|"iframe"| E
@@ -20,9 +22,11 @@ flowchart LR
 
 | Surface | Who calls | Identity | Direction | Contract | Page |
 | --- | --- | --- | --- | --- | --- |
-| Machine API | Your backend, scripts, spreadsheets | A tenant-bound API client with scopes, created by an organisation **owner** | You pull | `docs/API.md`. Read-only: events and a minimal confirmed-participant roster | [Machine API](/api/machine-api) |
+| Machine API | Your backend, scripts, spreadsheets | A tenant-bound API client with scopes, created by an organisation **owner** | You pull, and push a few idempotent writes | `docs/API.md` and `docs/api-v1.openapi.yaml`. Reads of events, series, programme, teams, feedback totals, registrations (personal data behind its own scopes) and check-in changes; writes to register, manage and check in registrations and to create and publish draft events | [Machine API](/api/machine-api) |
+| MCP server | An AI assistant (Claude, ChatGPT, editor agents) | An API client with `mcp:use`, or a member through OAuth (read-only) | The assistant calls tools | `docs/MCP.md`. Tools wrap the machine API; the owner switches MCP on and picks tool groups | [MCP server](/api/mcp) |
+| Google Sheets and Notion sync | Yuyu | An outside account an owner or admin connects | Yuyu pushes a copy | `docs/INTEGRATIONS.md`. One spreadsheet or database per synced event | [Integrations](/features/integrations) |
 | Mobile API | An app used by a person | An ordinary Yuyu user, with access tokens and rotating refresh tokens | You pull and act as that user | OpenAPI 3.1 file plus JSON fixtures, checked by a contract test | [Mobile API](/api/mobile-api) |
-| Webhooks | Yuyu | A per-endpoint signing secret, configured by an organisation owner or admin | Yuyu pushes | `docs/WEBHOOKS.md`. Seven event types plus `ping` | [Webhooks](/api/webhooks) |
+| Webhooks | Yuyu | A per-endpoint signing secret, configured by an organisation owner, admin or a custom role with **Manage webhooks** | Yuyu pushes | `docs/WEBHOOKS.md`. Seven event types plus `ping` | [Webhooks](/api/webhooks) |
 | Embed | A browser on another site | None. It is the public event page | You frame it | `/embed/:orgSlug/:eventSlug`, framable only by `ALLOWED_EMBED_ORIGINS` | [Embed](#embed) |
 | Fork | You | Your own deployment | You change the code | The repository | [Fork and customise](/build/fork-and-customise) |
 
@@ -31,14 +35,16 @@ flowchart LR
 | I want to... | Use | Start at |
 | --- | --- | --- |
 | Show upcoming events on a club website | Machine API (`events:read`) from your server, or the [embed](#embed) for one event | [Integrations](/build/integrations) |
-| Copy confirmed registrants into a membership system | Machine API (`participants:read`), plus webhooks to stay current | [Integrations](/build/integrations) |
+| Copy confirmed registrants into a membership system | Machine API (`participants:read`, or `registrations:read` with contact details), plus webhooks to stay current | [Integrations](/build/integrations) |
+| Keep a spreadsheet or Notion database of an event's registrations | **Settings → Integrations**, no code | [Integrations: Sheets and Notion](/features/integrations) |
+| Let an AI assistant answer questions about my events or check people in | The MCP server | [MCP server](/api/mcp) |
 | Print a roster or show live attendance on a screen | Machine API with `participants:attendance:read` | [Integrations](/build/integrations) |
 | Post to chat or update a CRM when someone registers or checks in | Webhooks | [Integrations](/build/integrations) |
 | Put one event's page and registration form in my own site | Embed | [Embed](#embed) |
 | Build a phone or desktop client for attendees or door staff | Mobile API | [Build a client app](/build/client-apps) |
 | Work on the Android or iOS app | The `yuyu-android` or `yuyu-ios` repository | [Android and iOS apps](/build/mobile-apps) |
-| Read contact details, registration answers or feedback programmatically | Nothing yet. No machine API or webhook returns them. `docs/FUTURE_PHASES.md` lists it as possible future work | [Machine API](/api/machine-api) |
-| Write to Yuyu from my own system (create events, register people) | Nothing for machines. The machine API is read-only. A mobile session can write, but only as a signed-in user and only the operations the mobile contract lists | [Mobile API](/api/mobile-api) |
+| Read contact details, registration answers or feedback programmatically | Machine API: `participants:contact:read` and `participants:answers:read` with `registrations:read`; `feedback:read` for totals (written answers are never returned) | [Machine API](/api/machine-api#registrations) |
+| Write to Yuyu from my own system (create events, register people) | Machine API writes (`events:write`, `events:publish`, `registrations:write`, `registrations:manage`, `checkins:write`), each with an `Idempotency-Key` | [Machine API](/api/machine-api#writes) |
 | Add a feature, a field or a screen | Fork, or contribute upstream | [Tutorial](/build/feature-tutorial), [Contributing](/build/contributing) |
 | Run Yuyu under my own name and look | Fork | [Fork and customise](/build/fork-and-customise) |
 | Add an endpoint to the machine or mobile API | Change Yuyu itself | [Extend the APIs](/guides/extend-the-apis) |

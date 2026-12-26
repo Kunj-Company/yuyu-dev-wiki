@@ -30,7 +30,7 @@ Yuyu is one Next.js 16 App Router application (React 19, TypeScript) backed by P
 flowchart LR
   B["Browser"] --> P["proxy.ts"]
   M["Mobile apps"] --> P
-  X["Machine API clients"] --> P
+  X["Machine API clients and AI assistants (MCP)"] --> P
   P --> RSC["Server Components and Server Actions"]
   P --> RH["Route handlers /api"]
   RSC --> CORE["lib/core"]
@@ -97,7 +97,7 @@ The matcher runs the proxy for `/api/*`, `/search`, any request with a `next-act
 6. **Pages** get a fresh nonce and a Content Security Policy with `'nonce-…' 'strict-dynamic'`, `connect-src 'self'` and `frame-ancestors 'none'`, except on `/embed/:org/:event`, whose `frame-ancestors` come from `ALLOWED_EMBED_ORIGINS`. Pages other than the embed also get `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin` and, except public files and share images, `Cross-Origin-Resource-Policy: same-origin`.
 7. **Caching.** Capability pages (`/ticket/*`, `/team/*`, `/submit/*`, `/attend/*`, `/crew/*`, `/display/*`, `/proposal/*`, `/speaker/*`, `/follow/confirm/*`, team join links, everything under `/pass/`), the unlocked venue station page (`/:org/:event/check-in`), signed-in areas, invitation, reset and verification pages, and any request carrying the session cookie get `private, no-cache, no-store`. `/sw.js` is never cached. Other pages get `no-transform`. Public files and share images keep their own cache headers.
 
-The 429 body shape depends on the surface: `{ error: "…" }` for the web, `{ error: { code: "RATE_LIMITED", message } }` for `/api/v1`, the `{ ok: false, error: { code, message } }` envelope for `/api/mobile/`, and plain text for pages. All carry `Retry-After: 60` and `no-store`.
+The 429 body shape depends on the surface: `{ error: "…" }` for the web, `{ error: { code: "RATE_LIMITED", message } }` for `/api/v1`, a JSON-RPC error (`-32029`) for `/api/mcp`, the `{ ok: false, error: { code, message } }` envelope for `/api/mobile/`, and plain text for pages. All carry `Retry-After: 60` and `no-store`.
 
 `next.config.ts` adds what the proxy cannot: a baseline `X-Frame-Options: DENY` on every path except `/embed/*`, `Referrer-Policy: no-referrer` on capability pages and on everything under `/api/ticket/:token/`, `images: { unoptimized: true }` (so `/_next/image` is off), a 7 MB proxy body limit and the 6 MB Server Action body limit.
 
@@ -133,7 +133,7 @@ None of them stores a name, email, answer, cookie or client address. See [Analyt
 | Domain services | `lib/*.ts` | Capacity (`lib/rsvpCapacity.ts`, `lib/rsvpCore.ts`, `lib/eventPlaces.ts`), check-in commit (`lib/checkInMutations.ts`), email, storage, webhooks |
 | Data | `prisma/schema.prisma`, `prisma/migrations/` | Constraints and triggers as the final integrity layer; the `rsvp_status_history` trigger records every registration status change for analytics |
 
-The mobile API reuses the cores ([Mutation cores](/architecture/mutation-cores)). The machine API resolves the tenant from the `ApiClient` credential and calls explicit readers that map rows through DTOs ([Machine API](/api/machine-api)).
+The mobile API reuses the cores ([Mutation cores](/architecture/mutation-cores)). The machine API resolves the tenant from the `ApiClient` credential, calls explicit readers that map rows through DTOs, and runs its writes through the same cores with an API-client actor ([Machine API](/api/machine-api)). The MCP server wraps those same readers and writes as tools ([MCP server](/api/mcp)).
 
 ### Rendering model
 

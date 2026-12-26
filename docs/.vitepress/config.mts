@@ -101,6 +101,7 @@ const features: Item[] = [
   ["Push notifications", "/features/push-notifications"],
   ["Feedback, certificates & reports", "/features/feedback-certificates-reports"],
   ["Analytics", "/features/analytics"],
+  ["Integrations (Sheets & Notion)", "/features/integrations"],
   ["Storage & media", "/features/storage-and-media"],
   ["Custom roles & permission catalogue", "/features/custom-roles"],
   ["Super-admin & operations", "/features/super-admin"],
@@ -111,6 +112,7 @@ const apis: Item[] = [
   ["Machine API v1", "/api/machine-api"],
   ["Mobile API v1", "/api/mobile-api"],
   ["Organisation webhooks", "/api/webhooks"],
+  ["MCP server (AI assistants)", "/api/mcp"],
 ];
 
 const design: Item[] = [

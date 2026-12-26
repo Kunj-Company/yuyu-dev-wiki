@@ -10,30 +10,38 @@ Add an endpoint to one of Yuyu's two HTTP APIs without weakening tenant isolatio
 | Authorisation | Explicit scopes (`lib/api/v1/scopes.ts`) | The user's own org role and event grants, re-checked by `lib/core/*` |
 | Wrapper | `handleMachineApiRequest` (`lib/api/v1/handler.ts`) | `authedMobileRoute` / `eventRoute` / `mobileRoute` (`lib/mobile/route.ts`, `lib/mobile/eventRoute.ts`) |
 | DTOs | `lib/api/v1/schemas.ts` | `lib/mobile/schemas.ts` |
-| Contract | `docs/API.md` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml` (version `1.6.0`, with its history in `info.description`), `docs/mobile-api-fixtures/` |
-| Rate limits | Per client `"apiRead"` in the handler, under the proxy's `"global"` | Proxy `"globalVerified"` per access-token digest under the per-address `"verifiedIp"` ceiling, then the per-user `"mobileApi"` in the route |
-| Contract tests | `tests/unit/api-contracts.test.ts`, `tests/unit/api-handler.test.ts`, `tests/integration/api-v1.db.test.ts` | `tests/unit/mobile-api-contract.test.ts`, `tests/unit/mobile-dto.test.ts`, `tests/integration/mobile-api.db.test.ts` |
+| Contract | `docs/API.md`, `docs/api-v1.openapi.yaml` (version `1.3.0`), `docs/api-v1-fixtures/` | `docs/MOBILE_API.md`, `docs/mobile-api.openapi.yaml` (version `1.6.0`, with its history in `info.description`), `docs/mobile-api-fixtures/` |
+| Rate limits | Per client `"apiRead"` (reads) or `"apiWrite"` (every other method) in the handler, plus `"apiMutation"` inside the core for writes, under the proxy's `"global"` | Proxy `"globalVerified"` per access-token digest under the per-address `"verifiedIp"` ceiling, then the per-user `"mobileApi"` in the route |
+| Contract tests | `tests/unit/api-v1-contract.test.ts`, `tests/unit/api-contracts.test.ts`, `tests/unit/api-handler.test.ts`, `tests/integration/api-v1*.db.test.ts` | `tests/unit/mobile-api-contract.test.ts`, `tests/unit/mobile-dto.test.ts`, `tests/integration/mobile-api.db.test.ts` |
 
 ## Before you start
 
 - Read [Machine API](/api/machine-api) or [Mobile API](/api/mobile-api), and [Mutation cores](/architecture/mutation-cores).
 - Mobile mutations **must** go through a `lib/core/*` function shared with the dashboard. Never reimplement a rule in the route. If the core doesn't exist yet, write it first ([Add a Server Action](/guides/add-a-server-action)).
-- The machine API is read-only today. Its handler always uses the `"apiRead"` rate-limit bucket. An `"apiWrite"` bucket is defined in `lib/rateLimit.ts` but nothing uses it yet, so a machine write endpoint is a design change: discuss it before building one.
+- Machine API writes, like mobile mutations, **must** call a `lib/core/*` function, here its `...ForActor` form with an API-client actor ([Mutation cores](/architecture/mutation-cores#actors-people-and-api-clients)). The handler picks the bucket from the method (`machineApiLimiterFor`): any method other than `GET`/`HEAD` counts against `"apiWrite"`, whatever the route asks for.
+- Anything you add to `/api/v1` can also be offered to AI assistants as an MCP tool ([MCP server](/api/mcp)); a tool wraps the same `lib/api/v1` function under the same scope.
 
 ## Machine API: steps
 
 ### 1. Choose or add a scope
 
 ```ts
-// lib/api/v1/scopes.ts
+// lib/api/v1/scopes.ts (excerpt)
 export const API_SCOPES = [
   "events:read",
   "participants:read",
   "participants:attendance:read",
+  // … series, programme, teams, feedback, registrations, contact, answers, check-ins, mcp:use …
+  "registrations:write",
+  "registrations:manage",
+  "checkins:write",
+  "events:write",
+  "events:publish",
+  "email_templates:write",
 ] as const;
 ```
 
-Reuse a scope when the new endpoint exposes nothing beyond what that scope already grants. Otherwise add a new scope. Scopes are stored as strings (`ApiClientScope.scope String`), so no migration is needed. The settings UI (`components/api-clients/ApiClientManagement.tsx`) renders every entry in `API_SCOPES`, and `app/actions/api-clients.ts` validates with `apiScopeSchema`. Document the scope in the "Scopes" table of `docs/API.md` and in `content/help/developers/api.mdx`.
+Reuse a scope when the new endpoint exposes nothing beyond what that scope already grants. Otherwise add a new scope at the **end** of the list (the settings page keeps its order), with a line in `API_SCOPE_DESCRIPTIONS`. A scope whose responses hold personal data also goes in `API_PERSONAL_DATA_SCOPES` and as a disclosure in `lib/personalData/registry.ts` (`tests/unit/personal-data-registry.test.ts` checks both). A write scope also goes in `API_WRITE_SCOPES`. Scopes are stored as strings (`ApiClientScope.scope String`), so no migration is needed. The settings UI (`components/api-clients/ApiClientManagement.tsx`) renders every entry in `API_SCOPES`, and `app/actions/api-clients.ts` validates with `apiScopeSchema`. Document the scope in the "Scopes" table of `docs/API.md` and in `content/help/developers/api.mdx`.
 
 ### 2. Define strict DTOs and query schemas
 
@@ -101,11 +109,21 @@ export const GET = withApiMonitoring(
 
 `handleMachineApiRequest` authenticates the credential (`INVALID_CREDENTIAL`, 401), checks the scope (`INSUFFICIENT_SCOPE`, 403), applies the per-client `"apiRead"` limit (`RATE_LIMITED`, 429), and records last-use in `after()`. Use only the codes in `ApiErrorCode` (`lib/api/v1/errors.ts`). For a scope that only widens another, check it inside the operation, as the participants route does with `context.scopes.has("participants:attendance:read")`.
 
-### 5. Document and test
+### 5. Writes: wrap a core and claim a key
 
-- Add the endpoint to "Endpoints" in `docs/API.md` and to `docs/ROUTES.md`.
+A write route is `handleMachineApiWrite(request, "<write scope>", run)` from `lib/api/v1/writes.ts`. It authenticates, checks the scope and `"apiWrite"`, refuses a query string, reads at most 64 KB, requires an `Idempotency-Key`, and runs `run` at most once per client and key (`runIdempotentWrite`). Inside `run`:
+
+1. Parse the body with a strict schema from `lib/api/v1/schemas.ts`; an invalid body becomes `INVALID_REQUEST` with `fieldErrors`.
+2. Call the core's `...ForActor` function with `apiClientActor(context)`. The core checks the scope again (`missingScope`), resolves the organisation only within the client's own (`resolveActorOrganisation`), rate limits with `"apiMutation"`, audits with `actorApiClientId` and emits webhooks.
+3. Map a refusal with `classifyCoreFailure` and answer ids, statuses and times only. Never return a token, a name or an email: the answer is stored with the key.
+
+A core that may email the guest takes `notify` and calls `reserveActorNotification` before it changes anything. A new error code goes in `API_ERROR_CODES`, `WRITE_ERROR_STATUS`, the default messages in `lib/api/v1/errors.ts` and the spec's error enum.
+
+### 6. Document and test
+
+- Add the endpoint to `docs/api-v1.openapi.yaml` (raise `info.version` with a paragraph, add a fixture to `docs/api-v1-fixtures/`; `tests/unit/api-v1-contract.test.ts` fails on an undocumented route, a missing fixture, or a write without an `Idempotency-Key` parameter), to "Endpoints" in `docs/API.md` and to `docs/ROUTES.md`.
 - Unit: extend `tests/unit/api-contracts.test.ts` so the new DTO rejects an extra field and the query rejects unknown parameters.
-- Integration: extend `tests/integration/api-v1.db.test.ts` with a cross-tenant case ("never resolves an event through a different organisation") and a forbidden-fields check.
+- Integration: extend `tests/integration/api-v1.db.test.ts` (or `api-v1-reads.db.test.ts`, `api-v1-writes.db.test.ts`) with a cross-tenant case ("never resolves an event through a different organisation"), a forbidden-fields check, and for a write a same-key replay and a concurrent retry.
 
 ## Mobile API: steps
 
@@ -225,6 +243,7 @@ Follow the same pattern: keep new response fields optional and absent where they
 - [ ] Machine: scope chosen or added; documented in `docs/API.md` and the help centre
 - [ ] Machine: every query filters by `context.organisationId`; explicit `select`; DTO parsed through a strict schema
 - [ ] Machine: only `ApiErrorCode` codes; `Cache-Control: no-store`
+- [ ] Machine writes: `handleMachineApiWrite` over a `...ForActor` core; answers without tokens or personal data; OpenAPI spec and fixture updated
 - [ ] Mobile: correct wrapper; mutations go through `lib/core/*`; strict body and query schemas
 - [ ] Mobile: strict DTO in `lib/mobile/schemas.ts`; no tokens, PINs, emails or answers beyond what the web shows
 - [ ] Mobile: OpenAPI path with `default` error; fixture and `parity` entries where relevant
@@ -236,7 +255,7 @@ Follow the same pattern: keep new response fields optional and absent where they
 ## Verify
 
 ```bash
-npx vitest run tests/unit/api-contracts.test.ts tests/unit/api-handler.test.ts
+npx vitest run tests/unit/api-contracts.test.ts tests/unit/api-handler.test.ts tests/unit/api-v1-contract.test.ts tests/unit/api-v1-writes.test.ts
 npx vitest run tests/unit/mobile-api-contract.test.ts tests/unit/mobile-dto.test.ts tests/unit/same-origin-guard.test.ts
 npm run test:unit
 npx next typegen && npx tsc --noEmit
