@@ -57,12 +57,13 @@ flowchart TB
 | `/adoption` | Which features organisations use: organisations with events and active in the last 30 days, events in the last 90 days, active organisers over 7 and 28 days, app users, whether page visit counting is on (linking to Settings), and per feature (page visits included) the organisations that used it and use in the last 90 days. Counted from existing tables when the page opens; drafts and cancelled events left out (`lib/featureAdoption.ts`) |
 | `/audit` | Searchable audit log with sensitive values redacted |
 | `/auth` | Account-creation switch, sign-in accounts, sessions, verification tokens |
-| `/email` | Outbox volume by kind and status. Never recipients or contents |
-| `/events`, `/orgs`, `/orgs/[orgId]`, `/users`, `/users/[userId]`, `/invites` | Instance-wide directories |
+| `/email` | Outbox volume by kind and status, plus bounces and complaints: daily rates, the busiest organisations, suppressions by reason, a one-address lookup with remove and suppress, the alert thresholds, the bounce mailbox and the provider webhooks (see [Bounces and complaints](/features/email-bounces#super-admin-email-page)). Never recipients or contents |
+| `/deletions` | Pending account deletions, soonest first, with **Cancel deletion** (see [Account deletion](/features/account-deletion#super-admin)) |
+| `/events`, `/orgs`, `/orgs/[orgId]`, `/users`, `/users/[userId]`, `/invites` | Instance-wide directories. A person's page can start an account deletion on a support request |
 | `/monitoring` | Database health, configuration checks, the build commit, the authenticator warning, per-process API route stats (`withApiMonitoring`) |
-| `/operations` | Backup posture, queue health, retention, maintenance buttons |
+| `/operations` | Backup posture, queue health, retention (including the last run of the daily retention policy job), maintenance buttons |
 | `/security` | MFA adoption, admins without MFA, unverified accounts, sign-in methods, sensitive audits (`SECURITY_AUDIT_ACTIONS`, now including sign-in account limits, failed and locked second-factor challenges, recovery codes used or replaced, event-group personal data removal, the page visit switch (`PAGE_ANALYTICS_SETTING_UPDATED`) and organisation analytics downloads (`ORG_ANALYTICS_EXPORTED`)), API client lifecycle |
-| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page, and **Count page visits and registration form use** |
+| `/settings` | Branding and home page, SMTP and sending rate, Google sign-in, backup posture, alerts webhook, hosting credit, privacy page, **Count page visits and registration form use**, and **Retention** (the longest any organisation may keep guests' details, and how long the audit log is kept; see [Retention policies](/features/retention-policies)) |
 | `/settings/legal` | Editable privacy policy and terms of use |
 | `/storage` | Database size, largest tables, per-organisation footprint |
 
@@ -86,6 +87,9 @@ The singleton `InstanceSetting` row (`id = "global"`, `INSTANCE_SETTINGS_ID`) ho
 | Hosting credit | `hostingCreditEnabled`, `hostingCreditName`, `hostingCreditUrl`, `hostingCreditDescription`, `hostingCreditShowLogo` | Same page |
 | Privacy page | `privacyOperatorName`, `privacyContactEmail`, `privacyChildrenEnabled`, `privacyChildrenText`, `privacyUpdatedAt` | Same page |
 | Legal pages | `privacyPolicyBody`, `privacyPolicyBodyUpdatedAt`, `termsBody`, `termsUpdatedAt` | Same page |
+| Email alert thresholds | `bounceAlertBasisPoints`, `complaintAlertBasisPoints` | 1 = 0.01%, 1 to 10,000; null uses 5% and 0.3%. Set on the Email page |
+| Bounce mailbox | `bounceMailboxEnabled`, `bounceMailboxAddress`, `bounceImapHost`, `bounceImapPort`, `bounceImapSecure`, `bounceImapUser`, `bounceImapPasswordEncrypted`, `bounceImapFolder`, `bounceMailboxDeleteReports` | Off by default; the password is write-only and must be re-entered when the server or username changes. Set on the Email page |
+| Retention | `retentionMaxGuestMonths`, `auditLogRetentionMonths` | Null means no limit and keep every audit entry |
 | Count page visits and registration form use | `pageAnalyticsEnabled` | Default `true`. One switch for page visits (event and event group pages) and registration form counting. Cached for 30 seconds per process; the saving process stops or starts counting at once. See [Analytics](/features/analytics#turning-counting-off) |
 
 Settings are read from PostgreSQL at send or sign-in time, so they apply on every replica without a restart (branding, the hosting credit and the legal pages are cached for at most a minute per process). Secrets are write-only in the UI and encrypted with AES-256-GCM under a key derived from `MFA_ENCRYPTION_KEY` by HKDF with the label `yuyu-instance-service-settings-v1`. A secret that cannot be decrypted raises `InstanceSecretUnreadableError`.

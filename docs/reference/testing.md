@@ -191,6 +191,12 @@ Later changes merged in December 2026 came with their own suites (the analytics 
 | Super-admin Adoption | `feature-adoption` | `super-admin-page-guards` | `legal-pages` (opens Adoption as the super-admin) |
 | Registration dialog after the last place | | `registration-dialog` | `redesign-journeys` (tightened) |
 | Guest answer filter, Zod in the browser | | `saved-views`, `zod-browser-jitless` | `guest-answer-filter` |
+| Organisation email templates and the agent reference | `email-templates` | `email-templates`, `email-template-senders`, `agent-email-template-guide` | `email-templates` |
+| Unsubscribe and email preferences | `email-preferences`, `email-preferences-ui` | `email-categories`, `email-unsubscribe-token`, `email-unsubscribe-route`, `email-unsubscribe-senders`, `email-unsubscribe-templates`, `outbox-email-preferences`, `email-preferences-page` | `email-preferences`, `email-unsubscribe` |
+| Bounces and complaints | `email-bounces`, `email-bounce-mailbox`, `email-provider-events` | `email-bounce-classification`, `outbox-email-bounces`, `email-verp`, `email-bounce-reports`, `bounce-mailbox-poll`, `bounce-mailbox-actions`, `email-provider-events`, `email-provider-events-route`, `email-provider-webhook-actions`, `email-suppression-actions` | `email-bounces` |
+| Personal data registry | `personal-data-registry`, `account-export-bookings`, `group-personal-data` | `personal-data-registry`, `account-data-export` | |
+| Account deletion, email change, guests' data | `account-deletion`, `account-email-change`, `guest-data` | `account-lifecycle-mail`, `guest-data` | `account-deletion`, `guest-data` |
+| Retention policies | `retention-policies` | `retention-policy`, `retention-notice-email`, `retention` | `retention-policies` |
 
 The organisation analytics tab timing is measured by `tests/perf/org-analytics.perf.ts` against a seeded `PERF_DATABASE_URL` (see "Organisation analytics" in `docs/PERFORMANCE.md`); like the other perf files it is not part of the unit or integration suites.
 

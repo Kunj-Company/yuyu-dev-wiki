@@ -30,7 +30,9 @@ Yuyu's data lives in PostgreSQL, described by `prisma/schema.prisma` (86 models)
 | Teams and crew | `Team`, `TeamSeekerProfile`, `TeamJoinRequest`, `EventCrewMember`, `EventCrewJoinLink` |
 | Hackathon judging | `Submission`, `SubmissionLink`, `JudgingCriterion`, `JudgeAssignment`, `JudgeScore`, `JudgeReview`, `EventAward`, `EventAwardWinner` |
 | Check-in | `CheckInEvent`, `RsvpDayCheckIn`, `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
-| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn` |
+| Communications | `EventBroadcast`, `EventBroadcastDraft`, `AttendanceCheck`, `OutboxMessage`, `DeliveryTurn`, `OrganisationEmailTemplate` |
+| Email preferences and bounces | `EmailPreference` (opt-outs), `EmailSuppression`, `EmailSoftBounce`, `EmailDeliveryDay`, `EmailSendRecord`, `EmailBounceMailboxState`, `EmailFeedbackReceipt`, `EmailProviderWebhook`. Rows about an address are keyed by an HMAC of it (`emailKey`), never the address. See [Email preferences](/features/email-preferences) and [Bounces and complaints](/features/email-bounces) |
+| Privacy | `RetentionState` (retention policy notices and progress). Every model is classified in the [personal data registry](/features/personal-data) |
 | Feedback | `EventFeedbackForm`, `EventFeedbackField`, `EventFeedbackResponse`, `EventFeedbackAnswer` |
 | Webhooks | `WebhookEndpoint`, `WebhookDelivery` |
 | Operations | `AuditEvent`, `OperationalHeartbeat`, `InstanceSetting`, `Asset`, `SavedView` |
@@ -142,6 +144,9 @@ Partial unique indexes (declared only in SQL, because Prisma cannot model them):
 | `RSVP_event_attendee_unique`, `RSVP_instance_attendee_unique` | One RSVP per `attendeeKey` per event or per occurrence: the duplicate-RSVP guard | `20260819200000_release_integrity` |
 | `CheckInList_eventId_active_name_key` | List names unique per event, case-insensitive, among non-archived lists | `20261023000000_check_in_lists` |
 | `TeamJoinRequest_one_pending_per_team_rsvp` | At most one pending request per team and RSVP | `20261024000000_team_registration` |
+| `EmailPreference_organisation_scope_key`, `EmailPreference_event_scope_key` | One opt-out per address, organisation, category and scope (organisation-wide when `eventId` is null) | `20270201141800_email_preferences` |
+| `EmailSuppression_instance_key`, `EmailSuppression_organisation_key` | One suppression per address and reason, or per address, reason and organisation for complaints. Every write is an `INSERT … ON CONFLICT` on one of them | `20270204150100_email_bounces` |
+| `EmailDeliveryDay_instance_key`, `EmailDeliveryDay_organisation_key` | One count row per UTC day for the instance and per organisation | same |
 
 Prisma-declared unique keys that carry a rule: `RsvpDayCheckIn (rsvpId, day)` (one check-in per person per day), `RSVP (eventId, passId)` (one registration per pass and event), `PassBooking (eventGroupId, contactEmail)`, `EventGroup.shortCode`, `EventBroadcast (eventId, createdByUserId, idempotencyKey)` (a repeated broadcast submission is not sent twice) and `OrganisationInvite.tokenHash`.
 
@@ -185,7 +190,14 @@ All are additive. Lock profiles and rollback notes are in [PRODUCTION_RELEASE.md
 | `20270113000200_form_analytics` | `EventFormDailyStat`, `EventFormFieldDailyStat` (both cascade from `Event`). The switch is the existing `InstanceSetting.pageAnalyticsEnabled` |
 | `20270113000300_org_analytics_indexes` | Indexes `Event (organisationId, startDateTime)`, `RSVP (eventInstanceId, createdAt)` and `EventFeedbackResponse (formId, submittedAt)`, all `CREATE INDEX IF NOT EXISTS` |
 | `20270113000400_org_analytics_people_index` | Index `RSVP (attendeeKey, eventId)`, for new and returning people in organisation analytics |
+| `20270115000000_organisation_email_templates` | `OrganisationEmailTemplate` (one row per organisation and kind, cascading). See [Organisation email templates](/features/email-templates) |
 | `20270116000000_group_form_analytics` | `EventGroupFormDailyStat`, `EventGroupFormFieldDailyStat` (both cascade from `EventGroup`). No new columns, no enum values |
+| `20270201141800_email_preferences` | `EmailPreference` (cascades from `Organisation` and `Event`), `EventBroadcast.essentialNotice` (default false). See [Email preferences](/features/email-preferences) |
+| `20270204130100_retention_policies` | Nullable retention periods on `Organisation`, `Event` and `InstanceSetting`, each with a CHECK that keeps it to the offered values, `OperationalHeartbeat.resumeAfter`, `RetentionState`. See [Retention policies](/features/retention-policies) |
+| `20270204150100_email_bounces` | Enums `EmailSuppressionReason` and `EmailSuppressionSource`, `EmailSuppression`, `EmailSoftBounce`, `EmailDeliveryDay`, `EventBroadcast.bouncedCount` (default 0, never negative), `InstanceSetting.bounceAlertBasisPoints` and `complaintAlertBasisPoints`. See [Bounces and complaints](/features/email-bounces) |
+| `20270207200000_email_provider_events` | Enum `EmailEventProvider`, `EmailProviderWebhook`, `EmailFeedbackReceipt`. Alters no existing table |
+| `20270207200300_account_deletion` | Nullable `User.deleteRequestedAt`, `deleteScheduledAt`, `deleteAttemptedAt`, `pendingEmail`, and the index `User_deleteScheduledAt_idx`. See [Account deletion](/features/account-deletion) |
+| `20270208050000_email_bounce_mailbox` | The `InstanceSetting.bounce*` columns with CHECKs (`NOT VALID`, then validated), `EmailSendRecord`, `EmailBounceMailboxState` (both without foreign keys) |
 
 ## Conventions
 

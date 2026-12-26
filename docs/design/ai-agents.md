@@ -56,6 +56,10 @@ npm run agent-kit      # rebuild tokens.json, then the prompt, tokens.css and ll
 
 If you edit values in Figma, update `library/src/foundations/figma.json` first. See [Figma file map](/design/figma).
 
+## Emails
+
+This prompt covers the app's UI. Organisation email templates follow different rules (a small template language, mail-client HTML, and checks on where every value may go). Agents drafting them should use Yuyu's agent reference, `docs/agents/email-templates.md`, and check each draft with `npm run email-template:check`. See [Organisation email templates](/features/email-templates#the-agent-reference).
+
 ## Further reading
 
 - [Design principles and voice](/design/principles), [Design tokens](/design/tokens), [Colour reference](/design/colour), [Components](/design/components)
