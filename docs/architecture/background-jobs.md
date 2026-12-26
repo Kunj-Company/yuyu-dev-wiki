@@ -18,7 +18,10 @@ Yuyu has no separate worker service. Every Node.js app process starts two one-mi
 | `lib/uploadCleanup.ts` | `sweepOrphanUploads`, `releaseUploads`, `purgeOrganisationUploads` |
 | `lib/pageAnalytics/flush.ts` | `flushPageAnalytics`: page visit counters from Redis into `EventPageDailyStat` and `EventTrafficSource`, and for event group pages into `EventGroupPageDailyStat` and `EventGroupTrafficSource` |
 | `lib/formAnalytics/flush.ts` | `flushFormAnalytics`: registration form counters from Redis into `EventFormDailyStat` and `EventFormFieldDailyStat`; `flushGroupFormAnalytics`: event group form counters into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` |
-| `lib/operationalHeartbeat.ts` | One-row `OperationalHeartbeat` (`outbox-scheduler` key) |
+| `lib/operationalHeartbeat.ts` | `OperationalHeartbeat` rows: `outbox-scheduler`, and `retention-policies` (`RETENTION_HEARTBEAT_KEY`) for the daily retention job |
+| `lib/email/bounceMailbox.ts` | `pollBounceMailbox`: the optional bounce mailbox, read beside the email drain |
+| `lib/core/accountDeletion.ts` | `processDueAccountDeletions`: accounts whose deletion grace period ended |
+| `lib/retention/job.ts` | `runRetentionPolicies`: the daily retention policy job |
 | `app/api/internal/outbox/route.ts` | Protected external trigger for the same pass |
 
 ## How it works
@@ -66,7 +69,7 @@ sequenceDiagram
 
 **Which message goes next.** `dueMessages` orders due `PENDING` rows like this:
 
-1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`). A burst of sign-up confirmations never delays someone signing in.
+1. **Account email first**, oldest first: `ACCOUNT_OUTBOX_KINDS` (`password-reset`, `email-verification`, `collaborator-invite`, `email-change-verification`, `account-deletion-scheduled`, `guest-data-link`). A burst of sign-up confirmations never delays someone signing in.
 2. **Everything else takes turns between organisations** (`OutboxMessage.organisationId`; rows without one form one group). Each message gets a tier: 1 for transactional kinds (tickets, bookings, team and submission emails), 2 for mail caused by a public form (guests' own sign-up confirmations, `registration-sign-in` notices and `feedback-certificate` links), 3 for `BULK_OUTBOX_KINDS` (`event-broadcast`, `attendance-check`, `results-published`, `event-invite`). Each organisation's messages are numbered by tier, then age, giving its "turn" 1, 2, 3 and so on.
 3. **Rows are ordered by turn, then tier, then the organisation served least recently** (`DeliveryTurn`, queue `email`), then age. So every organisation's first message goes before anyone's second, and within one turn a transactional message from a recently served organisation still goes before a bulk message from one served less recently. Least-recently-served decides only between messages of the same turn and tier, which is how every organisation is still reached within a few batches when there are more than one batch holds.
 
@@ -77,7 +80,7 @@ One organisation's backlog, such as a flood of anonymous sign-ups to one public 
 **Inside a batch:**
 
 1. Return stale claims (`PROCESSING` with `lockedAt` older than 15 minutes) to `PENDING`.
-2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
+2. Requeue once any rows of `OUTBOX_KINDS_ADDED_AFTER_1_0` (now including `group-booking`, `mfa-lockout-notice`, `registration-sign-in` and `feedback-certificate`) or `OUTBOX_KINDS_ADDED_AFTER_1_1` (the 2027 roadmap's kinds) that an older release marked `FAILED` with `PermanentOutboxError` during a rolling update.
 3. Claim each row with `updateMany({ where: { id, status: PENDING }, data: { status: PROCESSING, lockedAt, attempts: +1 } })`. If the count is not 1, another worker has it, and no allowance is used.
 4. **Then** take one send from the minute's allowance. If it is spent, hand the message back unchanged (same `attempts`) and end the batch. Record the organisation's turn in `DeliveryTurn` (not for account kinds).
 5. Dispatch on `kind`. Most kinds re-read current state and drop the message if it no longer applies: an RSVP whose status changed, a recipient who is no longer one of the registration's addresses (an organiser corrected it), a team whose management token was regenerated, or an attendance link that was rotated.
@@ -118,9 +121,18 @@ Payloads, signing and SSRF rules are on [Webhooks](/api/webhooks).
 | `MobileSession` | Refresh expired, or revoked more than 30 days ago |
 | `WebhookDelivery` | Older than 30 days and not `PROCESSING` |
 
+After it, `purgeExpiredBounceRecords` (its own transaction; a failure is logged and never fails the pass) deletes the bounce records that no longer do anything ([Bounces and complaints](/features/email-bounces)):
+
+| Rows | Rule |
+| --- | --- |
+| `EmailSoftBounce` | Older than seven days |
+| `EmailSuppression` `SOFT_BOUNCE` | `expiresAt` passed. Hard-bounce, complaint and manual suppressions stay until a super-admin removes them |
+| `EmailDeliveryDay` | Days older than 90 |
+| `EmailSendRecord`, `EmailFeedbackReceipt` | Older than 30 days |
+
 After the transaction, `sweepOrphanUploads` deletes stored uploads that nothing references and that are more than a day old. It runs at most hourly per process, 200 keys at a time, and its failure never fails the pass. Replacing or clearing an image also releases the old file right after the save (`releaseUploads`), and deleting an organisation deletes its files (`purgeOrganisationUploads`). A file still referenced anywhere is kept. This is why the app's storage credentials need delete permission.
 
-Retention never deletes business or audit data.
+This operational clean-up never deletes business or audit data. Removing guests' personal details and old audit entries is the separate, opt-in [retention policy job](#retention-policies) below.
 
 ### Page visit flush
 
@@ -133,6 +145,20 @@ Event group pages share the pass: their counters live under `yuyu:pa:g:` with th
 Right after the page visit flush, every pass calls `flushFormAnalytics()` (`lib/formAnalytics/flush.ts`). `POST /api/form-events` and tracked `POST /api/rsvp` requests only add signed counters under `yuyu:fa:` (per event-day, and per question key; an in-process map without Redis; no salt or hash). The flush takes up to 200 event-days at a time, up to 2,000 per pass, and upserts each into `EventFormDailyStat` and `EventFormFieldDailyStat` in one transaction while the event exists, never letting a stored count go below zero (a withdrawn "left without registering" can arrive on a day with nothing to take from). Past 250 question keys for one event and day, the rest go to `@other`. Taking an event-day removes it from the store, so each count is added exactly once; a failed write puts it back. It never throws, and its counters also expire after 3 days.
 
 Event group forms come next (`flushGroupFormAnalytics()`, the same code with the group scope). `POST /api/form-events` with a group id and tracked group bookings add to their own counters under `yuyu:fga:` (queue `yuyu:fga:dirty`), and the flush writes each group-day into `EventGroupFormDailyStat` and `EventGroupFormFieldDailyStat` only while the group exists, with the same floor at zero, 250-key cap and limits per pass. The table names in its SQL come from a fixed map, never from input. Event form keys are unchanged, so an older release that only knows events never takes a group-day. See [Analytics](/features/analytics#event-group-forms).
+
+### Bounce mailbox poll
+
+When the super-admin has turned on the bounce mailbox, every pass starts `pollBounceMailbox()` (`lib/email/bounceMailbox.ts`) at the same time as the email drain and waits for it at most 45 seconds from the pass's start (`BOUNCE_MAILBOX_WAIT_MS`); a longer poll finishes on its own. One replica polls at a time, about once a minute, under a two-minute lease on the one-row `EmailBounceMailboxState`. A poll reads at most 50 new messages for at most 25 seconds and never throws. See [Bounces and complaints](/features/email-bounces#the-bounce-mailbox).
+
+### Account deletions
+
+After the counter flushes, every pass calls `processDueAccountDeletions()` (`lib/core/accountDeletion.ts`): up to 5 accounts whose seven-day grace period has ended, each deleted in its own long transaction (`deleteAccountNow`). An account that fails or has to wait is retried only after 30 minutes, behind accounts not yet tried. A failure raises an operational alert and never fails the pass. See [Account deletion](/features/account-deletion#the-scheduled-deletion).
+
+### Retention policies
+
+Last, every pass calls `runRetentionPolicies()` (`lib/retention/job.ts`). It does real work once a day: it claims the `retention-policies` heartbeat row only when the last complete run is more than a day old and no claim is younger than 10 minutes, so one replica works at a time and a finished day costs one read. A pass then sends owners' notices and removes due personal details in batches of 200 rows for at most 15 seconds, recording where it stopped in `OperationalHeartbeat.resumeAfter` so the next pass carries on. With an audit log retention set, it also deletes old `AuditEvent` rows in batches of 5,000. It never fails the pass. Super admin → Operations shows the last run. See [Retention policies](/features/retention-policies#the-daily-job).
+
+The scheduler's result also carries `bounceMailbox` (while the mailbox is on), `accountDeletions` and `retention`.
 
 ### Database-side writer: registration status history
 

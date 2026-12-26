@@ -95,6 +95,8 @@ npm run db:status
 
 Then update the code that reads and writes the new fields. Keep `select` objects explicit, and add new fields to DTOs only when they are meant to leave the server (see [Extend the APIs](/guides/extend-the-apis)).
 
+**A new model needs an entry in the [personal data registry](/features/personal-data)** (`lib/personalData/registry.ts`) in the same pull request. TypeScript refuses a registry without it, and `tests/unit/personal-data-registry.test.ts` checks the entry against the real schema: a model with a foreign key to `User`, `RSVP`, `PassBooking` or `Pass` cannot be classified not personal, and a personal one must say what the export, account deletion, anonymising and retention do with it. A new column that looks personal (an email, phone or user id) on a not-personal model must be listed in its `reviewedFields`.
+
 ### 6. Write the release notes and the rollback note
 
 Give every new migration its own entry under "Migrations after the 2026-10-27 release" in `docs/PRODUCTION_RELEASE.md` (`### <migration name>`): what it adds or changes, its locks (linking the row in `docs/production-operations.md`), and a **Rollback** note saying whether an image-only rollback to the previous release keeps working and what to run first if not. Most migrations since the 2026-10-27 release have one; follow that pattern, and list the migration with its lock in the "Upgrade notes" of the `[Unreleased]` section of `CHANGELOG.md`, in apply order.
@@ -160,6 +162,7 @@ Do not run integration tests or `migrate diff` experiments against a non-disposa
 - [ ] `scripts/verify-production-schema.mjs` lists the new tables, columns, constraints and indexes
 - [ ] Case added to `tests/unit/migration-safety.test.ts`
 - [ ] Integration coverage for new constraints and cascades
+- [ ] New models classified in `lib/personalData/registry.ts`, and personal ones added to the table in `docs/PERSONAL_DATA.md`
 - [ ] `migrate diff --exit-code` reports no drift
 
 ## Verify

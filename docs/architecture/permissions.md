@@ -51,6 +51,8 @@ Some grants reach further than their name suggests, so grant them with care:
 | `canManageEvents` | `(m: Membership \| null) => boolean` | Owner/admin event operations (broadcasts, attendance confirmation, details) |
 | `canPublishEvents` | `(m: Membership \| null) => boolean` | Publishing; same rule as `canManageEvents` |
 | `canManageWebhooks` | `(m: Membership \| null) => boolean` | Webhook endpoints, secrets, tests, delivery log |
+| `canManageEmailTemplates` | `(m: Membership \| null) => boolean` | `emailTemplates.manage`: organisation email templates (see [Organisation email templates](/features/email-templates)) |
+| `canManageRetention` | `(m: Membership \| null) => boolean` | `org.retention`, owner-only: the organisation's retention policy (see [Retention policies](/features/retention-policies)). An event's shorter period needs `canManageEvents` |
 | `canManageMembers`, `canDeleteOrg` | `(m: Membership \| null) => boolean` | Owner-only operations |
 | `isUserEmailVerified` | `(userId: string) => Promise<boolean>` | Mutation gates that need a verified inbox. It reads the database because the JWT can be stale |
 | `requireAuth` | `() => Promise<Session & { user: { id: string } }>` | Pages and actions that need a signed-in user. Redirects to `/login` |

@@ -198,7 +198,7 @@ From `docs/production-operations.md`:
 - elevated 5xx rates
 - database saturation
 
-A provider's acceptance response is only SMTP handoff, not inbox placement. Watch bounces and delivery events with your email provider.
+A provider's acceptance response is only SMTP handoff, not inbox placement. Yuyu classifies refusals at send time on its own, and raises one alert a day when the instance's or an organisation's bounce rate passes 5% or complaint rate passes 0.3% (once at least 100 messages went out that day; both thresholds can be changed under Super admin → Email). For bounces a relay reports later, turn on the bounce mailbox (an IMAP mailbox that receives VERP-addressed reports) or your provider's signed webhook on the same page. See [Bounces and complaints](/features/email-bounces).
 
 ### The alerts webhook
 
@@ -454,8 +454,8 @@ Housekeeping the repository expects:
 
 - Keep an incident log, publish a security-contact address and document breach-notification responsibilities per region.
 - Never put passwords, reset tokens, ticket tokens, full registration answers or email addresses in logs or audit metadata. Rotate any credential that was exposed.
-- Define retention for expired verification tokens, old offline rosters, unused assets and guest registration data. The scheduler purges operational rows and unused uploads only. It never deletes business or audit data.
-- Users can export their own data from `/account/registrations`. Fulfil other access, correction and deletion requests through audited administrator workflows.
+- Define retention for expired verification tokens, old offline rosters, unused assets and guest registration data. The scheduler purges operational rows and unused uploads on its own. Guests' personal details and old audit entries are removed only by a [retention policy](/features/retention-policies) an organisation owner or the super-admin turned on.
+- Users can export their own data (`GET /api/exports/account`) and delete their own account, with a seven-day grace period; guests without an account can cancel or remove their registrations from an emailed link at `/my-data`. The super-admin can start or cancel an account deletion on a support request. See [Account deletion](/features/account-deletion).
 
 ## Further reading
 

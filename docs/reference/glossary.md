@@ -80,12 +80,19 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Outbox** | The queue that every email goes through. Request paths never wait for SMTP | `OutboxMessage`, `lib/outbox.ts`, `lib/outboxWorker.ts` |
 | **Kind** | The outbox message type, for example `rsvp-confirmation` or `attendance-check` | `OutboxMessage.kind` |
 | **Bulk kind** | A kind sent to a whole audience. Claimed after transactional kinds | `BULK_OUTBOX_KINDS` |
-| **Account email** | Password reset, email verification and collaborator invitations. Claimed before all other email | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
+| **Account email** | Password reset, email verification, collaborator invitations, the new address's confirmation link, the Keep my account link and the guests' data link. Claimed before all other email | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
 | **Sending rate** | Emails per minute for the whole instance (default 20), shared by every replica through Redis. Set in Super admin → Settings or `EMAIL_SEND_RATE_PER_MINUTE` | `InstanceSetting.emailSendRatePerMinute`, `lib/email/sendRate.ts` |
 | **Delivery turn** | When the email or webhook queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail | `DeliveryTurn`, `lib/deliveryTurn.ts` |
 | **Capability email** | An outbox row carrying a raw bearer token. Deleted after delivery, expiry or terminal failure | `lib/outbox.ts` |
 | **Heartbeat** | The worker's last start and success times, used to detect a stalled outbox | `OperationalHeartbeat` |
 | **Broadcast** | An organiser email to a chosen set of registrations, delivered as one outbox message per recipient | `EventBroadcast`, `EventBroadcastDraft` |
+| **Email category** | Whether a kind can be unsubscribed from: `essential` (never), `event_messages` (per event or organisation) or `org_announcements` (per organisation) | `OUTBOX_KIND_CATEGORIES` in `lib/email/categories.ts` |
+| **Essential notice** | A broadcast the organiser marks as a cancellation or a change of date, time or venue. Delivered to everyone, opted out or not, without unsubscribe links | `EventBroadcast.essentialNotice` |
+| **Email key** | HMAC-SHA256 of a normalised address under a subkey of `MFA_ENCRYPTION_KEY`. Opt-outs and bounce suppressions are stored under it, never the address | `lib/email/emailKey.ts` |
+| **Unsubscribe token** | The encrypted, never-expiring `u1.` value in an email's unsubscribe links. The only credential the preferences page needs | `lib/email/unsubscribeToken.ts` |
+| **Suppression** | No more non-essential mail to an address after a hard bounce, three soft bounces in seven days, a complaint (one organisation) or by hand | `EmailSuppression`, `lib/email/suppressions.ts` |
+| **VERP** | A per-message envelope sender (`<local>+<outboxId>.<mac>@<domain>`) that lets a bounce report name the message it is about | `lib/email/verp.ts` |
+| **Organisation email template** | An organisation's own layout or content for one email kind. Falls back to Yuyu's email on any failure | `OrganisationEmailTemplate`, `lib/emailTemplates/` |
 | **Organisation webhook** | A signed HTTP callback for event activity, SSRF-checked | `WebhookEndpoint`, `WebhookDelivery`, `lib/webhooks/` |
 | **Machine API** | `/api/v1`. Tenant-bound bearer credentials with explicit scopes | `ApiClient`, `ApiCredential`, `ApiClientScope` |
 | **Mobile API** | `/api/mobile/v1`. User-identity tokens for the Yuyu apps | `MobileSession`, `lib/mobile/` |
@@ -96,6 +103,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 
 | Term | Meaning | In code |
 | --- | --- | --- |
+| **Personal data registry** | Every Prisma model classified as personal or not, with what the export, account deletion, anonymising and retention do with it | `lib/personalData/registry.ts` |
+| **Anonymised placeholder** | What anonymising writes in place of a person: the name "Deleted person" and an address `removed+<id>@anonymised.invalid` that never receives mail | `lib/personalData/placeholder.ts` |
+| **Retention policy** | An organisation's opt-in choice to remove guests' details a set time after each event ends, after a 14-day notice to owners | `lib/retention/`, `RetentionState` |
 | **Instance settings** | Database-stored SMTP, Google SSO, backup posture and alert webhook, managed in Super admin → Settings. Override the environment fallbacks | `InstanceSetting`, `lib/instanceSettings.ts` |
 | **Ops alerts** | A redacted operational webhook (Mattermost or Slack-compatible) | `lib/opsAlerts.ts` |
 | **Audit event** | A descriptive business or security record. Database triggers add a PII-free fallback record | `AuditEvent`, `recordAuditEvent` in `lib/audit.ts` |
