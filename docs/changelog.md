@@ -10,6 +10,12 @@ Bullets link to the wiki page that explains the area. Migration names are exact;
 
 ## Yuyu releases
 
+### Unreleased: after the 2027 roadmap release
+
+Changes on `main` after the roadmap 2027 release pull request (Yuyu PR #231).
+
+- **Badge designer for blank paper or pre-printed cards** (Yuyu PR #233). The designer works in two steps, **Card** and **Content**. Badges print on blank paper (with optional background artwork printed behind everything) or onto pre-printed cards (only each guest's details print; a photo of the card is a placement guide that never prints). Also new: a printer alignment offset, text alignment, show/hide for the heading and QR, centre snapping and resize handles in the preview. Backgrounds are organisation uploads under `organisations/<id>/badge-backgrounds/` (`uploadBadgeBackground`, audited `BADGE_BACKGROUND_UPLOADED`). No migration: the new settings live in the existing `EventBadgeDesign.design` JSON and are optional in the save schema. See [Badges & bulk printing](/features/badges#blank-paper-and-pre-printed-cards).
+
 ### Unreleased: the 2027 roadmap release
 
 The 2027 roadmap, built on Yuyu's integration branch `feat/roadmap-2027` and merged into `main` by the roadmap 2027 release pull request (Yuyu PR #231): all eight phases of `docs/ROADMAP_2027.md` (42 pull requests), Phase 8's agent reference and MCP server, and a fix to the email template check (#230). Upstream, these entries sit in the same *[Unreleased] — after the 2026-10-27 release* section of [`CHANGELOG.md`](https://github.com/twilighty-abhi/yuyu/blob/main/CHANGELOG.md) as the changes above. It brings **39 migrations**, all additive, and four new values on the `EventPermission` enum. Most new features stay off until an owner, an organiser or the super-admin turns them on. On from the deploy: the email changes (categories, unsubscribe headers and links, opt-outs and SMTP bounce classification), structured data on pages that may be indexed, **Add to calendar** and the public calendar feeds, the **Follow** button, `/my-data`, account deletion and email change, and the finer permission checks (which change nothing for owners, admins and members). Read the upgrade notes below and [Operations](/deploy/operations#migrations-in-order) (rows 28 to 66) before deploying.
@@ -373,6 +379,7 @@ Notable changes to this wiki itself, newest first. `git log` in the wiki reposit
 
 | Date | Commit | Change |
 | --- | --- | --- |
+| 2026-12-27 | (this update) | Documented the badge designer for blank paper or pre-printed cards (Yuyu PR #233): stocks, background images, printer alignment and alignment on [Badges & bulk printing](/features/badges), with the check-in, feature list and security checklist pages. |
 | 2026-12-26 | (this update) | Documented the 2027 roadmap release (Yuyu PR #231, `feat/roadmap-2027` into `main`): 24 new feature and API pages (privacy and email, programme and audience, door and organisation tools, machine API writes, integrations and the MCP server), organisation email templates (Yuyu #164) and the required-link check fix (#230), the shared architecture, reference, deploy and design pages, operations rows 27 to 66, the release digest, the feature list, the roadmap board and a library re-sync |
 | 2026-12-25 | (this update) | Documented registration form counts for event group forms (Yuyu PR #180): [Analytics](/features/analytics#event-group-forms), [Event groups](/features/event-groups), the data model, background jobs, operations, permissions, reference and design pages, the release digest and the feature list |
 | 2026-12-25 | `9f7d83f` | Added an agent guide (`AGENTS.md`, `CLAUDE.md`); Yuyu changes now update the wiki in the same piece of work |

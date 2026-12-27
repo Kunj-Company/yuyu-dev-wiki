@@ -2,6 +2,13 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-27
+
+### Document the badge designer for blank paper or pre-printed cards (Yuyu PR #233)
+
+- **Decision:** the new design settings are described on the existing [Badges & bulk printing](/features/badges) page, in new "Blank paper and pre-printed cards" and "Background images" sections, not on a new page. They are part of the same `EventBadgeDesign.design` JSON and the same core, and no migration came with them.
+- **The release digest gets a new "Unreleased: after the 2027 roadmap release" section**, because the roadmap section describes what PR #231 merged and this change came after it.
+
 ## 2026-12-26
 
 ### Document the 2027 roadmap release (Yuyu `feat/roadmap-2027` into `main`)
