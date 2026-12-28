@@ -379,6 +379,7 @@ Notable changes to this wiki itself, newest first. `git log` in the wiki reposit
 
 | Date | Commit | Change |
 | --- | --- | --- |
+| 2026-12-28 | (this update) | Documented the limits on registration form questions and submitted answers (Yuyu PR #237) on [Registration & RSVP](/features/registration-and-rsvp). |
 | 2026-12-27 | (this update) | Documented the badge designer for blank paper or pre-printed cards (Yuyu PR #233): stocks, background images, printer alignment and alignment on [Badges & bulk printing](/features/badges), with the check-in, feature list and security checklist pages. |
 | 2026-12-26 | (this update) | Documented the 2027 roadmap release (Yuyu PR #231, `feat/roadmap-2027` into `main`): 24 new feature and API pages (privacy and email, programme and audience, door and organisation tools, machine API writes, integrations and the MCP server), organisation email templates (Yuyu #164) and the required-link check fix (#230), the shared architecture, reference, deploy and design pages, operations rows 27 to 66, the release digest, the feature list, the roadmap board and a library re-sync |
 | 2026-12-25 | (this update) | Documented registration form counts for event group forms (Yuyu PR #180): [Analytics](/features/analytics#event-group-forms), [Event groups](/features/event-groups), the data model, background jobs, operations, permissions, reference and design pages, the release digest and the feature list |
