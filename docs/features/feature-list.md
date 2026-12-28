@@ -107,7 +107,7 @@ Read more: [Registration and RSVP](/features/registration-and-rsvp).
 - Custom check-in lists beyond venue entry, such as swag, meals or workshops.
 - **Session check-in**: a check-in list for each programme session, kept in step with the programme, a room mode that picks the session running now, door-station and app access, and session attendance in Analytics. Read more: [Session check-in](/features/session-check-in).
 - **On-the-spot registration** for one-off events as well as grouped ones: walk-in entry modes, places held for the door, **Ask at the door** questions, **Add walk-in** at the desk, the door station and the app, and a door registration QR. Read more: [On-the-spot registration](/features/walk-ins).
-- Badge printing with a quick print sheet, three templates and stock-sized presets, a badge design shared by every desk, and bulk print runs of up to 5,000 badges on A4 or Letter sheets. Read more: [Badges](/features/badges).
+- Badge printing with a quick print sheet, on blank paper or pre-printed cards (with a photo of the card as a placement guide, or background artwork on blank badges), three templates and stock-sized presets, a printer alignment offset, a badge design shared by every desk, and bulk print runs of up to 5,000 badges on A4 or Letter sheets. Read more: [Badges](/features/badges).
 - **Apple and Google Wallet passes** for tickets and event-group passes, kept up to date when the event changes. Read more: [Wallet passes](/features/wallet-passes).
 - An immutable history of online and offline check-in actions.
 
