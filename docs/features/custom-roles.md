@@ -89,9 +89,11 @@ export function orgPermissionsFor(membership: OrgPermissionSubject | null | unde
 - **Archiving** returns every holder to the plain Member role at once and takes the role off unused invite links (they then add a plain Member). **Restoring** gives it back to nobody, and is refused while another active role has the name.
 - **Invites.** Anyone with `members.invite` creates plain Member links. Choosing a custom role for an invite link is assigning it, so it also needs `members.roles`. The newcomer joins with the role only if it is still active and in the same organisation when they accept (`lib/inviteAcceptance.ts` takes the role row `FOR SHARE`).
 
-### Losing a permission revokes invites
+### Losing a permission revokes invites and stops what the member set up
 
 `revokeInvitesForLostPermissions(tx, organisationId, userIds, lost)` runs in the same transaction as a role edit, an archive or a reassignment. Losing `members.invite` deletes the unused organisation invite links those people created; losing `events.collaborators` deletes their unused co-organiser invites. Accepted invites and existing grants are left alone. The count is recorded as `invitesRevoked` in the audit metadata.
+
+The same transaction calls `cleanUpLostPermissions` (`lib/core/memberAccessCleanup.ts`) for the people concerned and the permissions they lost: losing `integrations.manage` disconnects the integration connections they made, losing `webhooks.manage` pauses the webhook endpoints they answer for, and losing `events.collaborators` lists the co-organiser grants they gave for review. A member who keeps the permission through their new role keeps what they set up. See [Permissions](/architecture/permissions#when-a-member-loses-access).
 
 ### Locking
 
@@ -114,10 +116,10 @@ A named set of 1 to 16 `EventPermission` values (CHECK), unique by name per orga
 | Action | Metadata |
 | --- | --- |
 | `ORGANISATION_ROLE_CREATED` | `permissions` (comma-joined ids) |
-| `ORGANISATION_ROLE_UPDATED` | `gained`, `lost` (comma-joined ids), `members` (holder count), `invitesRevoked` |
-| `ORGANISATION_ROLE_ARCHIVED` | `members`, `invitesRevoked` |
+| `ORGANISATION_ROLE_UPDATED` | `gained`, `lost` (comma-joined ids), `members` (holder count), `invitesRevoked`, and the access-loss counts when any (`integrationsDisconnected`, `integrationSyncsStopped`, `webhooksPaused`, `coOrganiserGrantsToReview`, `apiClientsKept`) |
+| `ORGANISATION_ROLE_ARCHIVED` | `members`, `invitesRevoked`, the access-loss counts when any |
 | `ORGANISATION_ROLE_RESTORED` | None |
-| `MEMBERSHIP_ROLE_CHANGED` | `role`, `customRoleId`, `gained`, `lost`, `invitesRevoked` when any |
+| `MEMBERSHIP_ROLE_CHANGED` | `role`, `customRoleId`, `gained`, `lost`, `invitesRevoked` and the access-loss counts when any |
 | `ORGANISATION_INVITE_CREATED` | `customRoleId` when the link carries one |
 | `COLLABORATOR_PRESET_CREATED`, `_UPDATED`, `_DELETED` | None |
 

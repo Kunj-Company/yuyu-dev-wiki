@@ -109,6 +109,10 @@ When a write fails after some rows landed, the adapter throws `IntegrationPartia
 - **Stop syncing** deletes the sync and its row map; the outside copy stays.
 - **Disconnect** asks the adapter to revoke the grant (10-second limit), then deletes the connection, its syncs, row maps and quota window in one transaction, even when revoking failed. The screen asks the organiser to remove access at the provider when revocation was not confirmed.
 
+### When the member who connected it loses access
+
+A connection runs with the outside account of the member who made it (`IntegrationConnection.connectedByUserId`). When that member is removed, leaves, has their role lowered so they no longer hold `integrations.manage`, or deletes their account, every connection they made in that organisation is disconnected in the same transaction as the membership change (`lib/core/memberAccessCleanup.ts`, through `lib/integrations/disconnect.ts`): the stored credentials, its syncs, row maps and quota window are deleted, and the syncs stop until another owner or admin connects an account and adds them again. Copies already made stay in the outside service. This automatic path does not ask the provider to revoke the grant, because a provider may revoke per account and so reach the same person's connection in another organisation; the **Disconnect** button still asks. Other members' connections, and the same person's connections elsewhere, are untouched. Each one is audited as `INTEGRATION_DISCONNECTED` with `automatic: true`, and the other owners get a `member-access-notice` email with counts only. Connecting an account re-reads `integrations.manage` inside its transaction under the member's row lock. During an account deletion's grace period the connections keep running; they stop when the account is deleted. See [Permissions](/architecture/permissions#when-a-member-loses-access).
+
 Starting a sync requires ticking that data in the outside service is outside Yuyu's retention and deletion (`acknowledgeOutsideRetention: true`). Yuyu keeps the copy in step, but downloads, shares and version history at the provider, and anything left after a sync is stopped, are the organisation's responsibility.
 
 ## Audit
@@ -116,7 +120,7 @@ Starting a sync requires ticking that data in the outside service is outside Yuy
 | Action | Metadata |
 | --- | --- |
 | `INTEGRATION_CONNECTED`, `INTEGRATION_RECONNECTED` | Provider, scope names |
-| `INTEGRATION_DISCONNECTED` | Provider, whether revocation was confirmed, sync count |
+| `INTEGRATION_DISCONNECTED` | Provider, whether revocation was confirmed, sync count; `automatic: true` and a reason when the member who connected it lost access (no actor's choice) |
 | `INTEGRATION_SYNC_CREATED` | Provider, event id, column count and names |
 | `INTEGRATION_SYNC_COLUMNS_CHANGED` | Provider, columns, columns added and removed |
 | `INTEGRATION_SYNC_RESYNC_REQUESTED`, `INTEGRATION_SYNC_REMOVED` | Provider and event id |

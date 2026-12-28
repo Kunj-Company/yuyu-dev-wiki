@@ -10,7 +10,7 @@ Yuyu ships as two Docker images built from one `Dockerfile`: an application imag
 | `.dockerignore` | Excludes everything `.gitignore` does |
 | `docker-compose.yml` | Local development PostgreSQL only, on `127.0.0.1` |
 | `compose.staging.yml`, `.env.staging.example` | Disposable single-host staging stack. Uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`, so it is not for production |
-| `charts/yuyu/` | Helm chart 0.2.0: Deployment, Service, ServiceAccount, Ingress, HPA, PDB, NetworkPolicy, migration Job |
+| `charts/yuyu/` | Helm chart 0.3.0: Deployment, Service, ServiceAccount, Ingress, HPA, PDB, NetworkPolicy, migration Job |
 | `.github/workflows/publish-images.yml` | Builds and pushes both images to Docker Hub after a green Quality gate on `main` |
 | `.github/dependabot.yml` | Weekly npm, GitHub Actions and Docker base-image updates |
 | `scripts/check-production-env.mjs` | `npm run production:check` preflight |
@@ -95,7 +95,7 @@ The repository has no production Compose stack. Do not use either file for real 
 
 ## Helm chart
 
-`charts/yuyu` (chart `0.2.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`).
+`charts/yuyu` (chart `0.3.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`).
 
 | Value | Default | Notes |
 | --- | --- | --- |
@@ -113,7 +113,13 @@ The repository has no production Compose stack. Do not use either file for real 
 | `resources` | Requests 500m CPU, 1Gi memory. Limits 2 CPU, 4Gi memory | |
 | `autoscaling.*` | Off. 2 to 6 replicas, 70% CPU, 75% memory | Needs a shared `REDIS_URL` |
 | `podDisruptionBudget.*` | Off, `minAvailable: 1` | |
-| `networkPolicy.*` | Off. Ingress from any source; egress DNS, TCP 5432 and 6379 anywhere, TCP 443, 8443, 465 and 587 to public IPv4; migration Job TCP 5432 | Replace the default rules where they do not fit your cluster |
+| `networkPolicy.enabled` | `true` (chart 0.3.0) | The chart does not render until the two peer lists below are set or waived |
+| `networkPolicy.ingress.from`, `ingress.allowAllSources` | `[]`, `false` | Who may call the application port: normally the ingress controller. Required, or set the opt-out |
+| `networkPolicy.egress.backingServices.*` | `to: []`, `allowAnyDestination: false`, `ports: [5432, 6379]` | The PostgreSQL and Redis peers. `to` is required, or set the opt-out |
+| `networkPolicy.egress.allowDns`, `egress.dnsTo` | `true`, `[]` | DNS to any address, or only to the `dnsTo` peers |
+| `networkPolicy.egress.public.*` | On: TCP 443, 8443, 465 and 587 to `0.0.0.0/0` except private, carrier-grade NAT, link-local and reserved IPv4 ranges | Add cluster ranges outside the list to `except` |
+| `networkPolicy.egress.rules` | `[]` | Extra egress rules, added to the ones above: a private S3 endpoint or SMTP relay, for example |
+| `networkPolicy.migrationEgress.*` | `ports: [5432]`, `rules: []` | The migration Job: DNS and these ports to the backing-service peers |
 | `migration.enabled` | `true` | Pre-install and pre-upgrade hook Job |
 | `migration.image.*` | `ghcr.io/your-org/yuyu-migrator`, optional `digest` | Same tag as the app |
 | `migration.existingSecret` / `.secretKeys` / `.envFromSecret` | `""` / `[DATABASE_URL]` / `false` | The Job receives only these keys (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`), and the Secret it reads must hold all of them, or the Job stops with `CreateContainerConfigError` |
@@ -124,7 +130,7 @@ The repository has no production Compose stack. Do not use either file for real 
 
 ### Migration job
 
-`templates/migration-job.yaml` has the hook annotations `pre-install,pre-upgrade`, weight `-5`, and deletion policy `before-hook-creation,hook-succeeded`. Its pod has its own labels (`app.kubernetes.io/component: migration`), so the Service, PDB and HPA never count it, and runs under the namespace's `default` ServiceAccount with no token. A failed migration blocks the rollout. The Job needs only PostgreSQL and DNS egress, and the optional NetworkPolicy for it is a hook of weight `-10`. `tests/unit/helm-chart-hardening.test.ts` checks these properties.
+`templates/migration-job.yaml` has the hook annotations `pre-install,pre-upgrade`, weight `-5`, and deletion policy `before-hook-creation,hook-succeeded`. Its pod has its own labels (`app.kubernetes.io/component: migration`), so the Service, PDB and HPA never count it, and runs under the namespace's `default` ServiceAccount with no token. A failed migration blocks the rollout. The Job needs only PostgreSQL and DNS egress, and the NetworkPolicy for it is a hook of weight `-10`. `tests/unit/helm-chart-hardening.test.ts` checks these properties.
 
 ### Probes
 
@@ -172,8 +178,8 @@ Also configure an independent scheduler to call `POST /api/internal/outbox` ever
 | SSE proxy buffering | `GET /api/ticket/:token/events` is a long-lived `text/event-stream`. It sends `X-Accel-Buffering: no` and a heartbeat every 25 s. The proxy must not buffer it and must allow idle reads of at least 30 s. For ingress-nginx, use `nginx.ingress.kubernetes.io/proxy-buffering: "off"` and `proxy-read-timeout: "60"`. Each process holds at most 5,000 streams, 200 per address and 4 per ticket |
 | Page renders | Anonymous renders are limited to 240 a minute per address. Put a caching CDN in front for launch spikes |
 | Panel settings | Need nothing extra. Each request reads them from PostgreSQL |
-| Outbox throughput | The **Sending rate** (panel, else `EMAIL_SEND_RATE_PER_MINUTE`, else 20 a minute) is a total for the whole instance, counted in Redis. Each pass uses one pooled SMTP login and stops after 40 s. Account email goes first, then organisations take turns. See [Operations](/deploy/operations#outbox-and-sending-rate) |
-| Egress | Under default-deny egress, allow the destinations listed in [Production topology](#production-topology), or enable and adapt the chart's `networkPolicy` |
+| Outbox throughput | The **Sending rate** (panel, else `EMAIL_SEND_RATE_PER_MINUTE`, else 20 a minute) is a total for the whole instance, counted in Redis. Each pass uses one pooled SMTP login and stops after 40 s. Account email alternates with other email, and owners and their organisations take turns. See [Operations](/deploy/operations#outbox-and-sending-rate) |
+| Egress | Under default-deny egress, allow the destinations listed in [Production topology](#production-topology), or use the chart's `networkPolicy`, which is on by default since chart 0.3.0 |
 
 ## Backup and restore
 

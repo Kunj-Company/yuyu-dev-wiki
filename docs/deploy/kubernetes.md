@@ -1,6 +1,6 @@
 # Kubernetes with Helm
 
-The chart in `charts/yuyu/` (chart `0.2.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, its own ServiceAccount, an optional Ingress, HPA, PodDisruptionBudget and NetworkPolicy, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade. The authority is `charts/yuyu/README.md` and `charts/yuyu/values.yaml`.
+The chart in `charts/yuyu/` (chart `0.3.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, its own ServiceAccount, a NetworkPolicy (on by default since 0.3.0), an optional Ingress, HPA and PodDisruptionBudget, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade. The authority is `charts/yuyu/README.md` and `charts/yuyu/values.yaml`.
 
 ## What the chart renders
 
@@ -12,12 +12,12 @@ The chart in `charts/yuyu/` (chart `0.2.0`, `appVersion` `0.1.0`, `kubeVersion >
 | `ingress.yaml` | Ingress. Refuses to render without `ingress.tls` unless `ingress.tlsTerminatedUpstream=true` | `ingress.enabled` |
 | `hpa.yaml` | HorizontalPodAutoscaler (`autoscaling/v2`), CPU and memory | `autoscaling.enabled` |
 | `poddisruptionbudget.yaml` | PodDisruptionBudget (`policy/v1`) | `podDisruptionBudget.enabled` |
-| `networkpolicy.yaml` | Two NetworkPolicies: one for the application pods, one (a hook) for the migration Job | `networkPolicy.enabled` (default `false`) |
+| `networkpolicy.yaml` | Two NetworkPolicies: one for the application pods, one (a hook) for the migration Job | `networkPolicy.enabled` (default `true`; the peers must be stated, see [Network policy](#network-policy)) |
 | `migration-job.yaml` | Job `<release>-yuyu-migrate`, a `pre-install,pre-upgrade` hook | `migration.enabled` (default `true`) |
 
 Object names are `<release>-yuyu` unless you set `fullnameOverride`. With release name `yuyu` the Deployment is `yuyu-yuyu` and the migration Job `yuyu-yuyu-migrate`, which is what the commands on this page use. With `fullnameOverride: yuyu` they become `yuyu` and `yuyu-migrate`; adjust the commands if you set it.
 
-`NOTES.txt` reminds you after an install when the Ingress has no `tls` entry, when the root filesystem is writable, and when no NetworkPolicy was created.
+`NOTES.txt` reminds you after an install when the Ingress has no `tls` entry, when the root filesystem is writable, when no NetworkPolicy was created, when a NetworkPolicy opt-out is in use, and when DNS egress is not narrowed with `networkPolicy.egress.dnsTo`.
 
 ## Pod hardening
 
@@ -103,6 +103,24 @@ migration:
     repository: registry.example.com/yuyu-migrator
     tag: "VERSION"
   checkInstanceSecrets: true
+
+# Required since chart 0.3.0 (see "Network policy"): who may call Yuyu, and
+# where PostgreSQL and Redis are.
+networkPolicy:
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: ingress-nginx
+            app.kubernetes.io/component: controller
+  egress:
+    backingServices:
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/24 # your database and Redis subnet
 
 imagePullSecrets:
   - name: registry-pull
@@ -245,25 +263,61 @@ Liveness has no dependencies. `/api/health` returns only `ok` and `time` (no upt
 
 ## Network policy
 
-`networkPolicy.enabled` is `false` by default, because the right peers depend on the cluster. The policies only have an effect when the network plugin enforces NetworkPolicy. With it on, the chart creates:
+Since chart 0.3.0 `networkPolicy.enabled` is `true` by default, and the chart creates two NetworkPolicy objects. The application port should be reachable only through the trusted proxy, because the client address used for rate limits comes from a header that proxy sets ([Configuration](/reference/configuration)). The policies only have an effect when the network plugin enforces NetworkPolicy.
 
-- **Application pods.** Ingress: TCP to the application port only, from `networkPolicy.ingress.from` (empty means any source, so set it to your ingress controller). Egress: DNS when `networkPolicy.egress.allowDns` is true, plus `networkPolicy.egress.rules`. The default rules allow TCP 5432 and 6379 to any address, and TCP 443, 8443, 465 and 587 to public IPv4 only (10/8, 100.64/10, 169.254/16, 172.16/12 and 192.168/16 are excluded).
-- **Migration Job.** No ingress. Egress: DNS plus `networkPolicy.migrationEgress.rules` (default TCP 5432). This policy is a hook with weight `-10`, so it exists before the Job, and Helm does not remove it on uninstall (`kubectl delete networkpolicy <release>-yuyu-migrate`).
+Two things depend on the cluster, so the chart **does not render** until each is stated or explicitly waived (`templates/_helpers.tpl`):
 
-Before enabling it, replace the default rules where they do not fit. A list in your values file replaces the default list completely. An S3 endpoint or SMTP relay on a private address, PostgreSQL or Redis on another port, a dual-stack or IPv6 cluster, SMTP on 25 or 2525, and link-local credential endpoints (for example EKS Pod Identity, 169.254.170.23, and instance metadata) each need their own rule. The kubelet must still reach the pod for the HTTP startup and liveness probes, which most network plugins allow from the pod's own node.
+| Value | Meaning | Opt-out |
+| --- | --- | --- |
+| `networkPolicy.ingress.from` | NetworkPolicyPeer entries that may reach the application port: normally the ingress controller | `networkPolicy.ingress.allowAllSources: true` |
+| `networkPolicy.egress.backingServices.to` | NetworkPolicyPeer entries for PostgreSQL and Redis | `networkPolicy.egress.backingServices.allowAnyDestination: true` |
+
+An empty `from` is never rendered as "every source" on its own, and a list together with its opt-out is an error too. Every switch must be a real boolean (`true`, not `"true"`), and every entry of `ingress.from`, `backingServices.to` and `egress.dnsTo` must set `podSelector`, `namespaceSelector` or `ipBlock`. `networkPolicy.enabled: false` creates no policy at all.
+
+What the two policies allow:
+
+- **Application pods.** Ingress: TCP to the application port only, from `networkPolicy.ingress.from`. Egress:
+  - DNS (UDP and TCP 53) when `networkPolicy.egress.allowDns` is true: to any address, or only to the peers in `networkPolicy.egress.dnsTo` when that is set;
+  - the TCP ports in `networkPolicy.egress.backingServices.ports` (default 5432 and 6379) to the `backingServices.to` peers;
+  - when `networkPolicy.egress.public.enabled` is true, the TCP ports in `networkPolicy.egress.public.ports` (default 443, 8443, 465 and 587) to `public.cidr` (`0.0.0.0/0`) minus `public.except` (default `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15` and `240.0.0.0/4`). A cluster whose pod, service or node ranges lie outside that list must add them to `public.except`;
+  - any further rules in `networkPolicy.egress.rules` (empty by default). They are added to the rules above; they do not replace them.
+- **Migration Job.** No ingress. Egress: DNS, the TCP ports in `networkPolicy.migrationEgress.ports` (default 5432) to the same `backingServices.to` peers, plus `networkPolicy.migrationEgress.rules` (empty by default). This policy is a hook with weight `-10`, so it exists before the Job. Helm does not remove it on uninstall, and it stays when you later set `networkPolicy.enabled: false` or `migration.enabled: false`: delete it yourself with `kubectl -n <namespace> delete networkpolicy <release>-yuyu-migrate`.
+
+The defaults do not cover an S3 endpoint or SMTP relay inside the cluster or on a private address, PostgreSQL or Redis on another port (`backingServices.ports`, `migrationEgress.ports`), SMTP on 25 or 2525 (`public.ports`), a dual-stack or IPv6 cluster (the public rule is IPv4 only), NodeLocal DNSCache when `dnsTo` is set, and link-local credential endpoints (for example EKS Pod Identity, 169.254.170.23, and instance metadata), which are excluded on purpose. Add a rule to `networkPolicy.egress.rules`, or change the value named, for each one you rely on. The kubelet must still reach the pod for the HTTP startup and liveness probes, which most network plugins allow from the pod's own node; readiness is an `exec` probe inside the pod.
 
 ```yaml
-# Example from the chart README
+# Examples from the chart README
 networkPolicy:
-  enabled: true
   ingress:
     from:
+      # ingress-nginx. For Traefik use its namespace and app.kubernetes.io/name: traefik.
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: ingress-nginx
+            app.kubernetes.io/component: controller
+  egress:
+    backingServices:
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/24 # your database and Redis subnet
 ```
 
-Without the chart's policy, under a default-deny egress policy of your own, allow app pods to reach PostgreSQL, Redis, object storage, the SMTP relay (typically TCP 465 or 587), `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS when Google sign-in is enabled, the alert webhook host (HTTPS 443), organisation webhook receivers (443 and 8443), the Apple, Google and browser push services when [wallet live updates](/features/wallet-passes#operating-it) or [push notifications](/features/push-notifications) are on (HTTPS 443), and DNS.
+`namespaceSelector` and `podSelector` in one list item mean "these pods in that namespace"; written as two items they mean "either", which is much wider. A controller on `hostNetwork`, or a load balancer that sends traffic straight to pod addresses, needs an `ipBlock` instead. Render the result before you deploy and read it:
+
+```bash
+helm template yuyu charts/yuyu --namespace yuyu --values /secure/path/values-production.yaml --show-only templates/networkpolicy.yaml
+```
+
+`charts/yuyu/ci/` holds three small values files (stated peers, the opt-outs, policy disabled) that `tests/unit/helm-chart-hardening.test.ts` renders where Helm is installed.
+
+With `networkPolicy.enabled: false`, under a default-deny egress policy of your own, allow app pods to reach PostgreSQL, Redis, object storage, the SMTP relay (typically TCP 465 or 587), `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com` over HTTPS when Google sign-in is enabled, the alert webhook host (HTTPS 443), organisation webhook receivers (443 and 8443), the Apple, Google and browser push services when [wallet live updates](/features/wallet-passes#operating-it) or [push notifications](/features/push-notifications) are on (HTTPS 443), and DNS.
+
+### Paths that need no public route
+
+`/api/internal/` (the scheduler trigger, `CRON_SECRET`) and `/api/health/db` (readiness, `HEALTHCHECK_SECRET`) are for callers inside your infrastructure. Both answer 404 without their bearer secret; as defence in depth, do not route them through the public ingress either. The readiness probe calls the pod directly, and a scheduler inside the cluster can call the Service once it is listed in `networkPolicy.ingress.from`. The chart's Ingress routes every path of the host to the application, so block the two prefixes at the controller or the proxy in front of it.
 
 ## Upgrade
 
@@ -284,6 +338,18 @@ The default strategy is `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 
 ::: warning Old and new releases side by side
 For a release whose notes forbid overlap, deploy with `--set updateStrategy.type=Recreate --set updateStrategy.rollingUpdate=null`. This causes a short outage. Helm merges maps, so `rollingUpdate` must be cleared explicitly. The previous release's outbox worker marks email kinds it does not know as `FAILED`. The new release requeues such rows once, for those created in the last 7 days.
 :::
+
+### Upgrading from chart 0.2.0
+
+Chart 0.2.0 created no NetworkPolicy unless asked. On 0.3.0 `helm upgrade` stops with an error, before anything changes in the cluster, until the values file does one of these:
+
+1. **Recommended:** set `networkPolicy.ingress.from` to the ingress controller and `networkPolicy.egress.backingServices.to` to the PostgreSQL and Redis peers ([Network policy](#network-policy)). If S3 or SMTP are on private addresses, add them to `networkPolicy.egress.rules` first, or uploads and email stop.
+2. Keep a policy but waive a restriction: `networkPolicy.ingress.allowAllSources: true` and/or `networkPolicy.egress.backingServices.allowAnyDestination: true`.
+3. Keep the previous behaviour: `networkPolicy.enabled: false`. If an install or upgrade attempt already ran with the policy enabled (including one that failed at the migration Job), also run `kubectl -n <namespace> delete networkpolicy <release>-yuyu-migrate`: that policy is a Helm hook and is not removed when the policy is switched off.
+
+If `networkPolicy.enabled` was already `true` on 0.2.0: `networkPolicy.egress.rules` and `networkPolicy.migrationEgress.rules` no longer hold the default rules. The database and Redis rule moved to `egress.backingServices` (and `migrationEgress.ports`), the public HTTPS and SMTP rule to `egress.public`, and a list of your own in `rules` is now added to those instead of replacing them. Remove entries copied from the old defaults, and set `backingServices.to`.
+
+After the upgrade, check sign-in, an upload, a test email from Super admin → Settings, and the migration Job's logs.
 
 ### Upgrading from chart 0.1.0
 

@@ -54,7 +54,7 @@ The buttons appear on the ticket page, the pass page (`/pass/:viewToken`), the c
 
 ### Organisation switch
 
-**Settings → Wallet passes → Offer wallet passes**, for `org.settings` holders. `setOrganisationWalletPasses` validates, rate limits, checks the membership and records `ORGANISATION_WALLET_PASSES_UPDATED` (`{ enabled }`). Every surface reads the flag per request, so turning it off hides the buttons and refuses new passes at once. Passes already on phones still scan, because they carry the ticket's own QR value.
+**Settings → Wallet passes → Offer wallet passes**, for `org.settings` holders. `setOrganisationWalletPasses` validates, rate limits, checks the membership and records `ORGANISATION_WALLET_PASSES_UPDATED` (`{ enabled }`). Every surface reads the flag per request, so turning it off hides the buttons and refuses new passes at once. Passes already on phones still scan, because they carry the same QR value as the ticket page.
 
 ### Instance settings
 
@@ -92,7 +92,7 @@ A super admin turns on **Keep wallet passes up to date** (`InstanceSetting.walle
 
 **Worker** (`lib/wallet/updates.ts`). Runs every minute on its own timer beside the outbox drain, and in `POST /api/internal/outbox`, only while the switch is on:
 
-- Claims due rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, rebuilds each pass and compares a digest (status included). Only a real change moves `changedAt` and is delivered.
+- Claims due rows with `FOR UPDATE SKIP LOCKED` under a five-minute lease, rebuilds each pass and compares a digest (status included). Only a real change moves `changedAt` and is delivered. The digests also carry a constant that says which kind of value the QR holds (`TICKET_QR_GENERATION` in `lib/wallet/content.ts`, never the value): migration `20270212070000_ticket_scan_code` marks the live passes of confirmed registrations due, and the worker delivers each one again, once, with the check-in code in its barcode, at this same pace.
 - Apple: an empty push to each registered device over HTTP/2 to `api.push.apple.com`, with the pass type certificate as the TLS client certificate and the pass type ID as topic. Apple's "gone" answers delete the registration. Pushes are paced at 120 devices per run, so a large event's phones (sharing a venue address) stay under the web service's per-address limit.
 - Google: a PATCH of the class (once per class per run) and the object, with a service-account access token (scope `wallet_object.issuer`). A voided object is patched with its state and its stored QR value cleared, so the check-in value is never sent again.
 - A 40-second budget per run. Network errors, 429 and 5xx retry after 1 min, 5 min, 15 min, 1 h and 3 h (six attempts), then give up with one warning. A refused certificate, topic or Google permission raises one redacted alert per run.
@@ -127,7 +127,8 @@ None is in the personal export.
 
 ## Invariants
 
-- **The QR value is the ticket's bearer value.** Never log, audit or put it in a webhook, an error, an identifier or any URL but the guest's own save link. A voided Google object has its barcode cleared.
+- **The QR value is the same as on the ticket page**: the registration's check-in code (`badgeQrValue`), or the pass scan code for an event-group pass, never the ticket token that the wallet route takes in its path. Never log, audit or put it in a webhook, an error, an identifier or any URL but the guest's own save link. A voided Google object has its barcode cleared.
+- **Passes saved before check-in codes existed** hold the ticket token in their barcode; check-in accepts both. With live updates on they are refreshed once by the update worker. With live updates off, an Apple pass keeps its barcode until the guest adds it again from the ticket page, and a Google pass saved again gets a new object with the check-in code (its id includes the digest).
 - **Every refusal looks the same** (`404` on the pass routes, `401` on the web service).
 - **Credentials are write-only and encrypted.** Authentication tokens are stored as digests only.
 - **Triggers never fail the write that fired them.**

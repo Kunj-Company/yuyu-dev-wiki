@@ -21,7 +21,7 @@ The worked example is `submission-received`, the opt-in receipt sent when a hack
 - Read [Background jobs](/architecture/background-jobs) and [Email and broadcasts](/features/email-and-broadcasts).
 - Decide four things now, because each one changes what you must add:
   1. **Does the payload carry a capability** (a raw token or a link that grants access)? If so, it must never be stored after delivery.
-  2. **Which tier is it in?** Account-access email (password reset, verification, collaborator invitations) goes before everything. Everything else takes turns between organisations, and within one organisation transactional email goes first, then guests' own sign-up confirmations and "sign in to register" notices, then **bulk** kinds that an organiser sends to a whole audience at once.
+  2. **Which tier is it in?** Account-access email (`ACCOUNT_OUTBOX_KINDS`: password reset, verification, collaborator invitations and the account lifecycle links) is its own class, which alternates with all other email while both are waiting. Everything else takes turns between owners and, inside one owner's turn, between that owner's organisations; within one organisation transactional email goes first, then guests' own sign-up confirmations and "sign in to register" notices, then **bulk** kinds that an organiser sends to a whole audience at once.
   3. **Is it new since the release running in production?** Then the older worker will not recognise it during the overlap.
   4. **Which category is it?** `essential` (the person needs it or asked for it: never unsubscribable), `event_messages` (an organiser's send to an event's audience) or `org_announcements` (news to an organisation's followers). The two opt-out categories get unsubscribe headers and a footer link, and are dropped at delivery for opted-out or bouncing addresses. See [Email preferences](/features/email-preferences#categories).
 - Organiser-controlled hackathon emails are off by default per event, and attendance confirmation is sent only by an owner/admin. Never add an automatic send for either (`AGENTS.md`).
@@ -32,7 +32,7 @@ The worked example is `submission-received`, the opt-in receipt sent when a hack
 
 Keep the payload small: an address and ids, read fresh at send time. Names and titles are looked up during delivery so the email reflects current data.
 
-Record the organisation the message is about in `OutboxMessage.organisationId`. Delivery takes turns between organisations with it (each organisation's oldest message, then each one's second, with the organisation served least recently first, remembered in `DeliveryTurn` by `lib/deliveryTurn.ts`), so one organisation's backlog only delays its own mail. Look it up from the payload's registration, team, booking, submission or event with the caller's client, so it sees rows created in the same transaction. Account email has no organisation.
+Record the organisation the message is about in `OutboxMessage.organisationId`. Delivery takes turns with it: organisations whose first owner is the same account share one turn, and inside it each organisation's oldest message goes, then each one's second, with the one served least recently first (remembered in `DeliveryTurn` by `lib/deliveryTurn.ts`), so one owner's backlog only delays that owner's own mail. Look it up from the payload's registration, team, booking, submission or event with the caller's client, so it sees rows created in the same transaction. Account email has no organisation.
 
 ```ts
 /**

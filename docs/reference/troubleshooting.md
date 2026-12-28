@@ -215,7 +215,7 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 ### Email goes out slowly
 
 - **Symptom:** a broadcast or a burst of guest confirmations takes a long time.
-- **Cause:** the **Sending rate** (default 20 a minute) is a total for the whole instance, shared by every replica and scheduler through Redis. Account email goes first and organisations take turns. Past 300 guest sign-ups on one event in an hour, confirmations are deliberately spread out.
+- **Cause:** the **Sending rate** (default 20 a minute) is a total for the whole instance, shared by every replica and scheduler through Redis. Account email alternates with other email, and owners and their organisations take turns. Past 300 guest sign-ups on one event in an hour, confirmations are deliberately spread out.
 - **Fix:** raise the sending rate in Super admin, Settings only as far as your provider allows. See [Operations](/deploy/operations#outbox-and-sending-rate).
 
 ### Gmail refuses logins mid-broadcast
@@ -266,6 +266,7 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 | Symptom | Cause and fix |
 | --- | --- |
 | `ingress.enabled needs ingress.tls (Yuyu requires an HTTPS origin), or ingress.tlsTerminatedUpstream=true ...` | Chart 0.2.0 needs a `tls` entry, or `ingress.tlsTerminatedUpstream: true` when TLS ends at a load balancer in front |
+| A render error that names `networkPolicy.ingress.from` or `networkPolicy.egress.backingServices.to` | Chart 0.3.0 creates a NetworkPolicy by default and needs its peers: set the two lists, set the matching opt-out, or set `networkPolicy.enabled: false`. See [Kubernetes with Helm](/deploy/kubernetes#upgrading-from-chart-0-2-0) |
 | The migration Job is stuck in `CreateContainerConfigError` | A key in `migration.secretKeys` (or `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`) is missing from the Secret the Job reads |
 | The migration Job is `OOMKilled` | Raise `migration.resources.limits.memory` (default 1Gi) |
 | The log shows `Failed to update prerender cache` | Expected with the read-only root filesystem: a regenerated metadata route could not be cached under `/app/.next/server/app`. The request still succeeds |

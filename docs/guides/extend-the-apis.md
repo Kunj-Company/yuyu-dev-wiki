@@ -181,7 +181,7 @@ Add a strict schema to `lib/mobile/schemas.ts`. For example:
 export const feedbackStateDtoSchema = z.object({ open: z.boolean() }).strict();
 ```
 
-Never include ticket tokens except for their owner or `CHECK_IN` roster holders, and never include tokens, PINs, emails or answers that the matching web view would not show. Prefer a hash where a client only needs to match a code: since contract 1.4.0 offline roster rows carry `ticketTokenHash` and `passScanCodeHash` (SHA-256, lowercase hex), and the raw `ticketToken` and `passScanCode` are deprecated there until the Android app matches hashes. Guest registrations through the mobile API answer `rsvpId: ""` and `ticketToken: null`, because the ticket goes only to the email.
+Never include ticket tokens except for their owner, and never include tokens, PINs, emails or answers that the matching web view would not show. Prefer a hash where a client only needs to match a code: since contract 1.4.0 offline roster rows carry `ticketTokenHash` and `passScanCodeHash` (SHA-256, lowercase hex), since 1.12.0 also `scanCodeHash`, and the raw `ticketToken` and `passScanCode` are deprecated there. And keep what is shown to other people apart from what opens something: since 1.12.0 a registration carries `scanCode`, the value to draw as its QR, beside `ticketToken`, and the roster's raw `ticketToken` field holds the check-in code. Guest registrations through the mobile API answer `rsvpId: ""` and `ticketToken: null`, because the ticket goes only to the email.
 
 ### 4. Update the OpenAPI contract
 
@@ -229,6 +229,7 @@ Each contract change so far has raised `info.version` in `docs/mobile-api.openap
 | 1.4.0 | `ticketTokenHash` and `passScanCodeHash` on offline roster rows; raw codes deprecated there |
 | 1.5.0 | Optional `Idempotency-Key` header on `POST …/broadcasts` |
 | 1.6.0 | Optional `Session.deviceToken` and an optional `X-Yuyu-Device-Token` header on `POST /auth/login`. A header, not a body field, so a server rolled back below 1.6.0 ignores it instead of refusing an unknown field in the strict login body |
+| 1.12.0 | `scanCode` beside `ticketToken` on a registration, and `scanCodeHash` on roster rows. The deprecated raw roster `ticketToken` keeps its name and type but now holds the check-in code, so earlier apps decode it as before. 1.11.0 is reserved for pulled notifications |
 
 Follow the same pattern: keep new response fields optional and absent where they don't apply, accept new request fields and headers as optional, and when a field is replaced, deprecate it and keep sending it until the apps have moved (as 1.4.0 does for the raw roster codes). In `docs/MOBILE_API.md`, label the section with the version (for example "Roster token hashes (contract 1.4.0)"). The Android repository keeps its own copy of the contract in its `docs/`, which has to be brought up to date when the app adopts a new version.
 

@@ -89,7 +89,7 @@ All four are category `essential` (they answer the person's own proposal), not b
 
 | Item | Value |
 | --- | --- |
-| Rate limits | `proposalSubmit` 20/hour per address and per email or account; `proposalManage` 30/min per link or account (edits, withdrawals, answers); reviews and decisions use the per-user `action` bucket |
+| Rate limits | `proposalSubmit` 20/hour per address and per mailbox (`lib/mailboxKey.ts`) or account; `proposalManage` 30/min per link or account (edits, withdrawals, answers); reviews and decisions use the per-user `action` bucket |
 | Audit | `SPEAKER_CALL_CREATED`, `_UPDATED`, `_STATUS_CHANGED`, `_FORMAT_SAVED`, `_FORMAT_REMOVED`, `_FIELD_SAVED`, `_FIELD_DELETED`; `SPEAKER_PROPOSAL_SUBMITTED`, `_UPDATED`, `_WITHDRAWN`, `_DECISION_SET`, `_DECISIONS_SENT`, `_CONFIRMED`, `_DECLINED`, `_SCHEDULED`; `PROPOSAL_REVIEW_SAVED`, `PROPOSAL_REVIEW_DELETED`; `SPEAKER_PROPOSALS_EXPORTED`. Ids, decisions, counts and "account" or "link" only; never a token, an address, a score or text |
 | Personal export | `speakerProposals`: proposals sent signed in or to the verified address, with co-speakers, answers, the told status, `decisionSentAt`, `respondedAt`. Never link digests, an unsent `decision` or reviews |
 | Account deletion | Deletes the same proposals (with co-speakers, answers and reviews). A programme speaker or session made from a proposal is organiser content and stays. A reviewer's reviews go with their account |

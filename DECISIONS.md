@@ -2,6 +2,18 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-28
+
+### Document the changes merged into Yuyu on 2026-12-28 (Yuyu PRs #234 to #240)
+
+- **Decision:** one wiki pull request covers the seven changes, because they share pages (the security checklist, data model, permissions, operations, feature list, glossary and the release digest). The earlier pull request for the form and answer limits (#237) was checked against merged `main` and merged on its own first; this one adds the remaining limits from that change.
+- **Numbers come from the code, not from pull request descriptions.** The per-address door registration caps are 600 an hour and 3,000 a day (`lib/rateLimit.ts`); an earlier description of that change gave other figures.
+- **The digest keeps the wiki's own section, "Unreleased: after the 2027 roadmap release"**, although upstream lists these entries in its single "after the 2026-10-27 release" section, as for the badge designer.
+- **Ticket token and check-in code get their own section on [Tickets & check-in](/features/tickets-and-check-in)**, and the other pages link to it instead of repeating the table. The glossary keeps "Check-in token" for `RSVP.checkInToken`, the column's name, and adds "Check-in code" for `RSVP.scanCode`.
+- **"When a member loses access" lives on the permissions page**, beside "Grants and invites follow membership", with short sections on the integrations and webhooks pages that link to it.
+- **Mobile contract 1.11.0 is listed as reserved**, as the OpenAPI file says, with no description of routes, because nothing for it is in the contract document on `main`.
+- **Two stale statements were corrected while here**, both checked against the repositories: the mobile contract number on the build overview and client apps pages (1.6.0, now 1.12.0), and the row on the mobile apps page that said Android did not match roster hashes (its `main` does). The rest of the mobile apps status table still carries its 23 December date and was not re-verified.
+
 ## 2026-12-27
 
 ### Document the badge designer for blank paper or pre-printed cards (Yuyu PR #233)

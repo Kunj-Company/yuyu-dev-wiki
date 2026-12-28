@@ -82,7 +82,7 @@ Read more: Yuyu's [docs/EVENT_GROUPS.md](https://github.com/twilighty-abhi/yuyu/
 
 - Guest registration by name and email, and registration for signed-in users.
 - One registration per person per event, even across an account and a guest email. A guest's ticket is sent only by email, and the form answers the same for every address.
-- Custom registration questions: text, long text, email, phone, select, multi-select, radio, checkbox, number and date, with "show only if" logic. Phone questions have a searchable country-code picker and accept numbers from any country.
+- Custom registration questions: text, long text, email, phone, select, multi-select, radio, checkbox, number and date, with "show only if" logic, up to 300 questions per form. Phone questions have a searchable country-code picker and accept numbers from any country.
 - Parents can register their own children in the same form when the organiser allows it. Each child gets their own ticket, and a family is never split across the last places or on the waitlist.
 - Capacity limits with automatic waitlisting and waitlist promotion.
 - Approval-required sign-ups with approve, decline and re-accept.
@@ -97,7 +97,7 @@ Read more: [Registration and RSVP](/features/registration-and-rsvp).
 
 ## Tickets and check-in
 
-- QR tickets that the attendee can view, print or download.
+- QR tickets that the attendee can view, print or download. The QR holds a separate check-in code, not the ticket link, so a photographed or printed QR only lets door staff check its holder in.
 - A live ticket that tears off its QR stub on the attendee's phone the moment they are checked in.
 - Check-in by scanning, typing a code or searching, with undo.
 - **Separate check-in for each day** of an event that runs on 2 to 31 days, with its own counts, undo and history per day.
@@ -155,7 +155,7 @@ Read more: [Sponsor portal](/features/sponsor-portal).
 ## Email and broadcasts
 
 - Transactional email (confirmations, lifecycle messages, invitations, password resets) queued through a durable outbox.
-- Account email first, then fair turns between organisations, so one organisation's large send never delays another's.
+- Account email and other email alternate, and other email takes fair turns between owners and their organisations, so one owner's large send never delays another's.
 - A configurable sending rate (1 to 600 a minute, default 20) shared by every replica, over one SMTP login per pass.
 - Busy public events spread guest confirmations past 300 an hour, never later than 30 minutes before the start.
 - Queued email follows a corrected address, and names that look like links are left out of emails.
@@ -183,7 +183,7 @@ Read more: [Push notifications](/features/push-notifications).
 
 - A **personal data registry** that classifies every database table and drives the personal export, account deletion, anonymising and retention; a test fails when a new table is not classified. Read more: [Personal data registry](/features/personal-data).
 - **Self-service account deletion** with a 7-day grace period and a **Keep my account** link, and support-started deletion from the super-admin area. Read more: [Account deletion](/features/account-deletion).
-- **Account email change** confirmed from the new address, with a notice to the old one.
+- **Account email change** confirmed with the link sent to the new address while signed in to the account that asked, with a notice to the old one.
 - **Your registrations** (`/my-data`) for guests without an account: an emailed link to cancel registrations or remove their details from past events.
 - **Retention policies**: owners choose when guests' personal details are removed after each event, with a shorter period per event, an instance maximum, audit log retention and a 14-day notice to owners. Read more: [Retention policies](/features/retention-policies).
 
@@ -242,7 +242,7 @@ Read more: [Storage and media](/features/storage-and-media).
 - A **permission catalogue**: every organisation-level check names a permission such as `events.manage` or `guests.email`, and the built-in roles are sets of them.
 - **Custom roles** that the owner defines for members, never reaching more than an admin, with change previews, archiving and invite links that carry a role. Read more: [Custom roles](/features/custom-roles).
 - Event collaborators (co-organisers) with exact grants: edit details, manage registrations, manage invitations, check in, publish and schedule, judge, review proposals, speakers, sponsors and volunteers. Saved **co-organiser presets** fill in the invite form.
-- Access follows membership: removing or demoting a member ends the invites and co-organiser grants that depended on them.
+- Access follows membership: removing or demoting a member ends the invites and co-organiser grants that depended on them, disconnects the integration accounts they connected, pauses the webhooks they created, and lists the co-organisers they added for review.
 - A dashboard home that shows attendees only to people allowed to see them.
 - Organisation profile, logo and slug management, and organisation deletion with a typed confirmation.
 - Audited administrative changes.
@@ -280,7 +280,7 @@ Read more: [Machine API](/api/machine-api) and [Webhooks](/api/webhooks).
 
 ## Mobile API and apps
 
-- A mobile API under `/api/mobile/v1` for the Yuyu Android and iOS apps (contract 1.10.0).
+- A mobile API under `/api/mobile/v1` for the Yuyu Android and iOS apps (contract 1.12.0).
 - Attendee features: sign-in, your tickets and team, discovery and registration, with a link to the group page for grouped events.
 - Attendee extras: following organisations, the personal agenda and push notifications in the apps.
 - Organiser day-of work: check-in (per day, with pass scanning and the main-entry note), check-in lists and room mode, **Add walk-in**, guest and team approval, broadcasts and the live programme.
@@ -290,7 +290,7 @@ Read more: [Mobile API](/api/mobile-api) and [Mobile apps](/build/mobile-apps).
 
 ## Self-hosting and operations
 
-- A standalone multi-stage Docker build on a pinned base image, and a Helm chart (0.2.0) with a read-only root filesystem by default.
+- A standalone multi-stage Docker build on a pinned base image, and a Helm chart (0.3.0) with a read-only root filesystem and a NetworkPolicy by default.
 - Database backup and restore scripts, with optional age encryption and copy to a private backup bucket.
 - Separate migration step before rolling out a new image.
 - Readiness and health endpoints. The build commit is shown only to operators.
