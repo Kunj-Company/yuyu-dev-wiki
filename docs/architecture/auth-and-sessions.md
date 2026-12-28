@@ -129,7 +129,7 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 | `app/actions/security.ts` | MFA enabled or disabled (revokes mobile sessions; `Session` rows are not deleted, the version check ends those web sessions and retention removes the rows later) |
 | `lib/core/accountSecurity.ts` | "Sign out everywhere" (web and mobile) |
 | `lib/core/accountDeletion.ts` | Account deletion requested by the person or started by support (see [Account deletion](/features/account-deletion)) |
-| `lib/core/accountEmail.ts` | Account email change confirmed (also retires reset, MFA setup and verification links) |
+| `lib/core/accountEmail.ts` | Account email change confirmed, which needs the emailed link and a signed-in session of the account that asked (also retires reset, MFA setup and verification links) |
 
 Each of these also revokes the person's AI assistant connections (MCP OAuth grants and unexchanged codes, `revokeMcpGrantsForUser` in `lib/core/mcpConnections.ts`) in the same transaction, and every grant is bound to the `sessionVersion` it was made under, so a bump ends it even without that call ([MCP server](/api/mcp#connected-apps-and-revocation)).
 

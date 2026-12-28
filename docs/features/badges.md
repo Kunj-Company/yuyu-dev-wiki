@@ -89,7 +89,7 @@ The preview outlines each item's box while designing, snaps a dragged item to th
 - while they still have check-in access on the event;
 - for 24 hours after the run started (**Show batches** brings the buttons back within that time).
 
-The QR value is `badgeQrValue`: the ticket token, or for an event-group pass registration the pass scan code. Badges printed one at a time at the desk are not recorded as runs.
+The QR value is `badgeQrValue`: the registration's check-in code (`RSVP.scanCode`), or for an event-group pass registration the pass scan code. It is never the ticket token, so a badge only lets check-in staff check its wearer in ([Tickets & check-in](/features/tickets-and-check-in#ticket-token-and-check-in-code)). Badges printed before check-in codes existed hold the ticket token and still scan; reprinting prints check-in codes. Badges printed one at a time at the desk are not recorded as runs.
 
 ### Permissions
 

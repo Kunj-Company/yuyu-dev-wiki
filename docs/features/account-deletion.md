@@ -45,6 +45,8 @@ Every scheduler pass calls `processDueAccountDeletions`, which takes up to 5 due
 4. **One transaction**, under the `User` row lock (re-checked: still pending and due), then the event groups, events and series dates involved, in that order and in id order: everything left is anonymised (`anonymiseRegistrations`, `anonymiseBookings`), rows no foreign key reaches are deleted (`deleteForUser`), `ACCOUNT_DELETED` is audited with counts only and no actor, and the `User` row is deleted. Its cascades and set-nulls remove memberships, sessions, MFA, saved views, drafts, co-organiser grants and judging records, and clear the person from audit and check-in records ("Removed account").
 5. The profile photo is released at once.
 
+Inside that transaction, for each organisation the person was still a member of, `endMembershipAccess` (`lib/core/memberAccessCleanup.ts`) disconnects the integration connections they made, pauses the webhook endpoints they answer for and counts the co-organiser grants they gave for review, audited as `MEMBER_ACCESS_ENDED` with counts only and no actor; the organisation's other owners get a `member-access-notice`. During the 7-day grace period those connections and endpoints keep running. See [Permissions](/architecture/permissions#when-a-member-loses-access).
+
 Email preferences and bounce suppressions stay, because they are keyed by an HMAC of the address, not the account.
 
 ### Super admin
@@ -58,8 +60,8 @@ Both call `requireSuperAdminMfa` and the `action` bucket.
 
 **Account → Profile → Email → Change email address**:
 
-1. Needs a sign-in within the last 10 minutes. The new address (trimmed, lower case) becomes `User.pendingEmail`, and a one-hour link (`email-change:<userId>`, 256-bit, SHA-256 digest only) goes to it as `email-change-verification`, audited `ACCOUNT_EMAIL_CHANGE_REQUESTED` without addresses. **If another account already uses the address, the answer is the same and nothing is sent**, so the form never reveals who has an account. The current address keeps working until the link is used.
-2. `/confirm-email?token=…` shows a button; opening the page changes nothing. Confirming, under the `User` row lock, swaps the address, marks it verified, bumps `sessionVersion`, calls `revokeUserBoundCredentials`, retires reset, MFA setup and verification links, queues `email-changed-notice` to the old address with the new one masked (`p•••@example.org`) and audits `ACCOUNT_EMAIL_CHANGED`. A link works once; an address taken meanwhile is refused.
+1. Needs a sign-in within the last 10 minutes. The new address (trimmed, lower case) becomes `User.pendingEmail`, and a one-hour link (`email-change:<userId>`, 256-bit, SHA-256 digest only) goes to it as `email-change-verification`, audited `ACCOUNT_EMAIL_CHANGE_REQUESTED` without addresses. **If another account already uses the address, or it is the configured `SUPER_ADMIN_EMAIL` address, the answer is the same and nothing is sent**, so the form never reveals who has an account. An existing account never takes the `SUPER_ADMIN_EMAIL` address over (`isSuperAdminAddress` in `lib/core/accountEmail.ts`): create the account with that address, or change the account's address first and then set the variable. The current address keeps working until the link is used.
+2. `/confirm-email?token=…` shows a button; opening the page changes nothing. **Confirming needs the link and a signed-in session of the account that asked.** `confirmEmailChange(rawToken, actorUserId)` compares the caller with the user the link was issued for, and `confirmEmailChangeAction` passes the session's user id. A signed-out visitor sees **Sign in to continue**, which returns to the page after sign-in (`safeAuthRedirect`); a signed-in visitor sees which account they are using, the confirm button and **Use a different account** (`components/account/ConfirmEmailChangeForm.tsx`). A signed-out caller gets one answer for any link, another account gets a refusal that says nothing about the requesting account, and neither uses up the link. The email to the new address says that an existing account asked to use it, that confirming needs a sign-in to that account, and to ignore the email otherwise. Confirming, under the `User` row lock, swaps the address, marks it verified, bumps `sessionVersion`, calls `revokeUserBoundCredentials`, retires reset, MFA setup and verification links, queues `email-changed-notice` to the old address with the new one masked (`p•••@example.org`) and audits `ACCOUNT_EMAIL_CHANGED`. A link works once; an address taken meanwhile, or one that has become the `SUPER_ADMIN_EMAIL` address, is refused, and that refusal ends the request (link used up, pending address cleared).
 3. **Cancel change** clears the pending address and link; a queued link email for a cancelled or replaced change is dropped at delivery.
 
 ### Guests without an account
@@ -98,6 +100,7 @@ All are `essential` (see [Email preferences](/features/email-preferences#categor
 | `email-change-verification` | The new address | One-hour link; in `ACCOUNT_OUTBOX_KINDS`; deleted after delivery |
 | `email-changed-notice` | The old address | No link |
 | `crew-removed-notice` | Organisation owners and admins | Event and role only; sent only while the recipient is still an owner or admin |
+| `member-access-notice` | The organisation's other owners | Counts of what was disconnected, paused or needs review, never who the member was; sent only while the recipient is still an owner. Also sent for a removal, a leaving and a role change |
 | `guest-data-link` | The address typed at `/my-data` | One-hour link; in `ACCOUNT_OUTBOX_KINDS`; deleted after delivery; dropped if the link expired or no longer exists |
 
 ### Data
@@ -107,6 +110,7 @@ Migration `20270207200300_account_deletion` adds four nullable `User` columns, `
 ## Invariants
 
 - **Opening a link never changes anything.** Keep my account, email change confirmation and `/my-data/:token` act only on a button press.
+- **An email change needs both the new mailbox and the account.** The check that the caller is the account the link was issued for lives in the core (`confirmEmailChange`), not in the page, and a refused caller never uses up the link.
 - **Never reveal whether an address has an account or registrations.** The email change and `/my-data` forms answer the same for every address, and `/my-data` does the work after answering.
 - **Links are stored as SHA-256 digests only**, never logged, audited or put in an error.
 - **Every "sign out everywhere" path calls `revokeUserBoundCredentials`.** A new kind of user-bound credential is revoked there, once.
@@ -119,7 +123,7 @@ Migration `20270207200300_account_deletion` adds four nullable `User` columns, `
 | File | Covers |
 | --- | --- |
 | `tests/integration/account-deletion.db.test.ts` | Blockers, typed-name organisation deletion, racing co-owners, MFA, sign-in refused while pending, the keep link, support start and cancel, the scheduled deletion, the owner-safety wait |
-| `tests/integration/account-email-change.db.test.ts` | Same answer for a taken address, confirm once, sign-out everywhere, masked notice, races |
+| `tests/integration/account-email-change.db.test.ts` | Same answer for a taken address and for the `SUPER_ADMIN_EMAIL` address, signed-out and other-account refusals that keep the link, confirm once, sign-out everywhere, masked notice, races |
 | `tests/unit/account-lifecycle-mail.test.ts` | Wording, escaping, masking, payload checks, categories |
 | `tests/integration/guest-data.db.test.ts`, `tests/unit/guest-data.test.ts` | One answer for every address, one email per resend window, delivery re-checks, cross-address isolation, cancel and remove, a double press removing once |
 | `tests/e2e/account-deletion.spec.ts`, `guest-data.spec.ts` | The browser flows |

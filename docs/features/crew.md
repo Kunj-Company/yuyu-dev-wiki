@@ -75,7 +75,7 @@ It is spread into `countConfirmedForCapacity`, `countConfirmedUnits`, `reserveRs
 
 - `generateCrewJoinToken` is 32 random bytes, base64url. `setCrewJoinLink(ctx, "create" | "rotate" | "disable")`: create keeps an existing token, rotate replaces it (the old link 404s at once), disable deletes the row.
 - `loadCrewJoinPage` checks the token shape before any lookup. `joinCrewWithLink` refuses cancelled and ended events (`isCrewJoinOpen`) and always adds with `showOnPage: false, joinedViaLink: true`, so link sign-ups stay hidden until reviewed.
-- `joinCrew` applies the public sign-up limits (`isRegistrationRateLimited`: `rsvpIp` per address, `rsvpEmail` per mailbox, and the daily `rsvpIpDaily` for a typed email) and audits `EVENT_CREW_JOINED_WITH_LINK` with the event id only. Photo uploads through the link use the `upload` bucket, keyed by client address and by the token. `/crew/:token` is `noindex`, `no-referrer`, never cached, and disallowed in `robots.txt`.
+- `joinCrew` applies the public sign-up limits (`isRegistrationRateLimited`: `rsvpIp` per address, `rsvpEmail` per mailbox, the daily `rsvpIpDaily` for a typed email, and the mailbox's hourly and daily caps, which a sign-up that queues an email counts against through `recordGuestConfirmation`) and audits `EVENT_CREW_JOINED_WITH_LINK` with the event id only. Photo uploads through the link use the `upload` bucket, keyed by client address and by the token. `/crew/:token` is `noindex`, `no-referrer`, never cached, and disallowed in `robots.txt`.
 
 ### Permissions
 

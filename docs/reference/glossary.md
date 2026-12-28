@@ -76,7 +76,8 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 
 | Term | Meaning | In code |
 | --- | --- | --- |
-| **Check-in token** | The opaque per-RSVP token in the ticket QR. A bearer capability | `RSVP.checkInToken` |
+| **Check-in token** (ticket token) | The opaque per-RSVP token in the guest's ticket link. A bearer capability. Not in the QR: tickets issued before check-in codes existed still hold it there, and check-in accepts it | `RSVP.checkInToken` |
+| **Check-in code** | The value a ticket's QR, wallet barcode and badge hold (`yyp_t_` plus 27 characters). It only lets authorised staff check its holder in | `RSVP.scanCode`, `scannedTicketWhere` and `badgeQrValue` in `lib/core/passScan.ts` |
 | **Check-in projection** | The single commit path for a check-in. It also publishes the live update | `commitCheckInProjection` in `lib/checkInMutations.ts` |
 | **Check-in list** | A custom list beyond entry (swag, meals, workshops), each with its own records and history | `CheckInList`, `CheckInListRecord`, `CheckInListEvent` |
 | **Session list / room mode** | A check-in list that follows one programme session (`CheckInList.sessionId`); room mode sends each scan to the session running in a room now, chosen on the server | `lib/core/sessionCheckIn.ts` |
@@ -104,9 +105,9 @@ Domain and codebase terms you will meet in Yuyu, with the model, enum or file wh
 | **Outbox** | The queue that every email goes through. Request paths never wait for SMTP | `OutboxMessage`, `lib/outbox.ts`, `lib/outboxWorker.ts` |
 | **Kind** | The outbox message type, for example `rsvp-confirmation` or `attendance-check` | `OutboxMessage.kind` |
 | **Bulk kind** | A kind sent to a whole audience. Claimed after transactional kinds | `BULK_OUTBOX_KINDS` |
-| **Account email** | Password reset, email verification, collaborator invitations, the new address's confirmation link, the Keep my account link and the guests' data link. Claimed before all other email | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
+| **Account email** | Password reset, email verification, collaborator invitations, the new address's confirmation link, the Keep my account link and the guests' data link. Its own class in the outbox: it alternates with all other email while both are waiting | `ACCOUNT_OUTBOX_KINDS` in `lib/outbox.ts` |
 | **Sending rate** | Emails per minute for the whole instance (default 20), shared by every replica through Redis. Set in Super admin → Settings or `EMAIL_SEND_RATE_PER_MINUTE` | `InstanceSetting.emailSendRatePerMinute`, `lib/email/sendRate.ts` |
-| **Delivery turn** | When the email, webhook or integration sync queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail | `DeliveryTurn`, `lib/deliveryTurn.ts` |
+| **Delivery turn** | When the email, webhook or integration sync queue last served an organisation. Organisations take turns so one large send cannot hold up another's mail; for email, organisations with the same first owner share one turn | `DeliveryTurn`, `lib/deliveryTurn.ts` |
 | **Capability email** | An outbox row carrying a raw bearer token. Deleted after delivery, expiry or terminal failure | `lib/outbox.ts` |
 | **Heartbeat** | The worker's last start and success times, used to detect a stalled outbox | `OperationalHeartbeat` |
 | **Broadcast** | An organiser email to a chosen set of registrations, delivered as one outbox message per recipient | `EventBroadcast`, `EventBroadcastDraft` |

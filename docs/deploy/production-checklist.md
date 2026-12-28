@@ -57,7 +57,8 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 - [ ] The application image was built with `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` as a BuildKit secret, `NEXT_PUBLIC_BASE_URL` set to the production origin, and `YUYU_BUILD_SHA` set to the commit
 - [ ] Image repositories are private
 - [ ] If publishing from Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE`, `NEXT_PUBLIC_BASE_URL`, `DOCKERHUB_TOKEN` and `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` are set as repository Actions variables and secrets. Otherwise build from source
-- [ ] On Helm: chart 0.2.0 values reviewed (Ingress `tls` or `tlsTerminatedUpstream`, `database.caSecret`, migration Job secret keys, optional NetworkPolicy)
+- [ ] On Helm: chart 0.3.0 values reviewed (Ingress `tls` or `tlsTerminatedUpstream`, `database.caSecret`, migration Job secret keys, and the NetworkPolicy peers `networkPolicy.ingress.from` and `networkPolicy.egress.backingServices.to`, see [Kubernetes with Helm](/deploy/kubernetes#network-policy))
+- [ ] `/api/internal/` and `/api/health/db` are not routed through the public ingress or reverse proxy
 
 ## Database and migrations
 

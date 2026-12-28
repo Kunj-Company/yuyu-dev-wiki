@@ -14,7 +14,8 @@
 | `lib/eventDashboard/capabilities.ts` | `eventCapabilities` and `seriesCapabilities`: what the dashboard shows |
 | `lib/eventDashboard/context.ts` | `loadEventDashboard`: resolves access and computes capabilities |
 | `lib/dashboardAttendeeScope.ts` | Which attendee data the dashboard home and organisation overview show, per event |
-| `lib/memberInviteCleanup.ts` | Revokes invites and co-organiser grants when membership changes; `lockUserRow` |
+| `lib/memberInviteCleanup.ts` | Revokes invites and co-organiser grants when membership changes; `lockUserRow`, `memberStillHolds` |
+| `lib/core/memberAccessCleanup.ts` | What a member set up stops when they lose the permission it needs: `endMembershipAccess`, `cleanUpLostPermissions`, `loadCollaboratorGrantsForReview` |
 | `lib/inviteAcceptance.ts`, `lib/organisationInviteToken.ts` | Accepting organisation and co-organiser invites; hashed organisation invite tokens |
 | `lib/judgingPermissions.ts`, `lib/judgingAccess.ts` | `JUDGE` rules and judging context resolvers |
 | `lib/core/teams.ts` | `resolveOrganiserEvent` (registration-manager context for teams and crew) |
@@ -38,7 +39,7 @@ A grant never implies another, and no grant reaches organisation-level operation
 
 Some grants reach further than their name suggests, so grant them with care:
 
-- **`CHECK_IN` reads the whole guest list.** Desk search covers every registration (any status, including pending and declined), and the offline roster holds every confirmed, waitlisted and pending registration with its registration answers. Roster rows carry `ticketTokenHash` and `passScanCodeHash`. The web offline desk (roster v5) receives no raw ticket or pass codes; the mobile roster still carries the raw values, deprecated since mobile contract 1.4.0. `CHECK_IN` also covers **Check in all** for one event-group booking (`checkInBookingForUser`) and adding walk-ins while there is room (`admitWalkInForUser`).
+- **`CHECK_IN` reads the whole guest list.** Desk search covers every registration (any status, including pending and declined), and the offline roster holds every confirmed, waitlisted and pending registration with its registration answers. Roster rows carry `scanCodeHash`, `ticketTokenHash` and `passScanCodeHash`. The web offline desk (roster v6) receives no raw codes; the mobile roster still carries raw check-in codes and pass codes, deprecated since mobile contract 1.4.0. `CHECK_IN` staff never receive a ticket token: desk and station results, badge batches and rosters carry the check-in code (`RSVP.scanCode`) or its hash, which only checks its holder in. Ticket links (**Copy ticket**, the "Ticket URL" CSV column) need the registration-management or export permission. `CHECK_IN` also covers **Check in all** for one event-group booking (`checkInBookingForUser`) and adding walk-ins while there is room (`admitWalkInForUser`).
 - **Adding a walk-in over capacity** needs `CHECK_IN` to reach the desk **and** `MANAGE_REGISTRATIONS` on the event (or `events.manage` / `guests.manage`). `admitWalkIn` (`lib/core/walkInEntry.ts`) and `addStandaloneWalkIn` (`lib/core/standaloneWalkIns.ts`) re-read the permissions and grant under the `Event` row lock (`deskManagesRegistrations`), so an override sent anyway is answered **Full** and nothing is created. Allowed overrides are audited as `EVENT_WALK_IN_CAPACITY_OVERRIDE`. See [On-the-spot registration](/features/walk-ins).
 - **Per-day check-in** (**Separate check-in for each day** and **New day starts at**) is an `EDIT_DETAILS` setting (`setDailyCheckInForUser` in `lib/core/checkInDays.ts`, under the `Event` row lock, audited as `EVENT_DAILY_CHECK_IN_UPDATED`).
 - **Walk-in entry mode, places held for walk-ins, the door-station walk-in switches and the door registration QR** change who can register and how many places are free, so they need `events.manage` (`setEntryModeForUser`, `setStationWalkInsForUser`, `createDoorLinkForUser` and friends in `lib/core/walkInSettings.ts`). Co-organisers with `EDIT_DETAILS` see them read-only.
@@ -181,6 +182,34 @@ Access changes take effect in the same transaction as the change that causes the
 - **Acceptance refuses an invite created before the grant's last change** (`EventCollaborator.updatedAt`), so an older invite can neither restore revoked access nor widen narrowed grants. It compares the invite's email with the signed-in account's email.
 - **Organisation invite links are stored hashed.** Only a SHA-256 digest is kept (`OrganisationInvite.tokenHash`, `lib/organisationInviteToken.ts`). The link is shown once, when it is created, and the Members page lists open links without URLs. The legacy `token` column holds a `hashed:` placeholder until a later release drops it.
 
+### When a member loses access
+
+What a member set up stops with their power to set it up. One module, `lib/core/memberAccessCleanup.ts`, is called inside the transaction of every path where a member loses an organisation permission:
+
+| Path | Function | Permissions treated as lost |
+| --- | --- | --- |
+| Removed (`removeMember`) | `endMembershipAccess` | All |
+| Leaves (`leaveOrganisation`) | `endMembershipAccess` | All |
+| Account deleted (`deleteAccountNow`, for each organisation they were still in) | `endMembershipAccess` | All |
+| Role changed (`setMemberRole`) | `cleanUpLostPermissions` | The difference between the old and new role |
+| Custom role edited or archived (`updateOrganisationRole`, `archiveOrganisationRole`) | `cleanUpLostPermissions`, for every member holding the role | What the role no longer gives |
+
+Each rule is keyed to the permission the object needs, and every query carries the organisation id, so the same person's objects in another organisation, and other members' objects, are never touched. A member who keeps the permission through a custom role keeps what they set up.
+
+| Lost permission | What happens | Audit |
+| --- | --- | --- |
+| `integrations.manage` | Every connection the member made (`IntegrationConnection.connectedByUserId`) is disconnected through the ordinary disconnect path (`lib/integrations/disconnect.ts`): stored credentials, syncs, row maps and the quota window are deleted in the transaction. The provider is not asked to revoke the grant ([Integrations](/features/integrations#when-the-member-who-connected-it-loses-access)). Copies already made stay in the outside service | `INTEGRATION_DISCONNECTED` per connection (`automatic: true`) |
+| `webhooks.manage` | Every endpoint the member answers for (`WebhookEndpoint.createdByUserId`) is **paused**, not deleted: `enabled = false`, `disabledReason = "creator_lost_access"`, queued deliveries marked failed. The webhooks page shows **Paused: needs review**; anyone holding `webhooks.manage` turns it back on and answers for it from then on ([Webhooks](/api/webhooks#when-the-member-who-answers-for-an-endpoint-loses-access)) | `WEBHOOK_ENDPOINT_PAUSED` per endpoint (host, `automatic: true`) |
+| `events.collaborators` | The member's unused co-organiser invites are deleted (above). Grants they already **gave** to other accounts are other people's access and are never deleted automatically: `EventCollaborator.grantedByUserId` records who gave each grant (the creator of the accepted invite, or whoever last changed or confirmed it), and grants whose giver no longer holds `events.collaborators` are listed for review on the Members page and marked **Needs review** in the event's co-organisers card (`loadCollaboratorGrantsForReview`). Someone who manages co-organisers chooses **Keep access** (`confirmEventCollaborator` in `app/actions/event-collaborators.ts`, which makes them the recorded giver) or **Remove access** | `coOrganiserGrantsToReview` on the membership event; `EVENT_COLLABORATOR_CONFIRMED` on keep |
+| `members.invite` | The member's unused invite links are deleted (above) | `invitesRevoked` |
+| `api.manage` | Nothing stops: machine API clients belong to the organisation. Active clients the member created are counted so the owners can rotate credentials | `apiClientsKept` |
+
+The membership's own audit event (`MEMBER_REMOVED`, `ORGANISATION_MEMBER_LEFT`, `MEMBERSHIP_ROLE_CHANGED`, `ORGANISATION_ROLE_UPDATED`, `ORGANISATION_ROLE_ARCHIVED`, or `MEMBER_ACCESS_ENDED` with no actor for an account deletion) carries the counts: `integrationsDisconnected`, `integrationSyncsStopped`, `webhooksPaused`, `coOrganiserGrantsToReview`, `apiClientsKept`. Audit metadata holds counts, provider names and webhook hosts only. When anything was disconnected or paused, or needs review, every other owner gets a `member-access-notice` email (essential; counts only, never who the member was; dropped at delivery unless the recipient still owns the organisation). The remove and role-change dialogs say what will stop.
+
+`grantedByUserId` is nullable and was not backfilled (migration `20270212060000_collaborator_granted_by`): grants made before it was recorded have no giver and are never listed for review. It has no foreign key, so a grant still shows for review after its giver's account is deleted. A grant leaves the review list when it is kept, changed or removed, and when its giver holds `events.collaborators` again.
+
+Creating a connection, a webhook endpoint, a member invite link or a co-organiser invite, and taking a webhook endpoint over (changing its URL or event types, rotating its secret, turning it on), read the member's permission again inside the transaction, under the member's `User` row lock and their custom role `FOR SHARE` (`memberStillHolds` in `lib/memberInviteCleanup.ts`). One that races a removal, leaving or role change either commits first and is cleaned up, or is refused. Disconnecting deletes one `IntegrationSyncRow` per registration per sync by cascade, so these transactions pass an explicit 60-second limit (`MEMBERSHIP_CHANGE_TRANSACTION`) instead of Prisma's default.
+
 ## Invariants
 
 - **Name the permission.** Check organisation access with `hasOrgPermission` / `requireOrgPermission` / `guardOrgPermission` on a membership loaded with its custom role (`getMembership`), never by comparing roles.
@@ -192,6 +221,7 @@ Access changes take effect in the same transaction as the change that causes the
 - **Saved views are not grants.** A view only selects filters; the list's own check runs first.
 - **Attendee data is scoped in the query, not hidden in the UI.** The dashboard home and organisation overview load only what `lib/dashboardAttendeeScope.ts` allows.
 - **A membership change and the grants and invites it ends commit together**, after locking the person's `User` row.
+- **What a member set up stops with the permission it needs**, in the same transaction and bound to the organisation: connections are disconnected, webhook endpoints paused, and co-organiser grants they gave listed for review, never deleted. A new kind of member-created object that keeps acting on its own gets a rule in `lib/core/memberAccessCleanup.ts`.
 - **Super-admin is not an organisation role.** Every super-admin page calls `requireSuperAdminMfa()` itself.
 
 ## Making changes

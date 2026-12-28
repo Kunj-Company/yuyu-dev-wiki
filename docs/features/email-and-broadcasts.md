@@ -9,7 +9,7 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `lib/outbox.ts` | `enqueue*` helpers, payload parsers, `deliverOutboxBatchWithCount`, claim order (`dueMessages`), retry policy, broadcast delivery counts (`finishMessage`, `requeueFailedOutboxMessages`), `ACCOUNT_OUTBOX_KINDS`, `BULK_OUTBOX_KINDS`, `OUTBOX_KINDS_ADDED_AFTER_1_0`, guest confirmation pacing |
 | `lib/outboxWorker.ts` | `drainOutbox` (rate-limited pass over one pooled SMTP connection), `runOutboxScheduler`, the separate webhook timer |
 | `lib/email/sendRate.ts` | Sending rate (`resolveEmailSendRate`, 1 to 600 a minute), the shared per-minute budget, SMTP error classification (`isSmtpErrorBeforeMessage`) |
-| `lib/deliveryTurn.ts` | `DeliveryTurn` bookkeeping: which organisation was served least recently |
+| `lib/deliveryTurn.ts` | `DeliveryTurn` bookkeeping: which organisation was served least recently, and which email class (account or other) sent last |
 | `lib/email/index.ts` | Senders and builders for each kind (`sendRSVPConfirmation`, `sendApprovalNotification`, `sendGroupBookingEmail`, `buildBroadcastEmail`, `sendEventBroadcast`, `sendFeedbackCertificateEmail`…) |
 | `lib/email/emailVerification.ts`, `lib/email/passwordReset.ts`, `lib/email/registrationSignIn.ts`, `lib/email/securityNotice.ts` | Account emails, the "sign in to register" notice and the second-factor lockout notice |
 | `lib/email/personName.ts` | `emailSafePersonName`: prints a name only when it reads like one |
@@ -55,6 +55,7 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 | `email-changed-notice` | Email changed, to the old address (new one masked) | | transactional |
 | `guest-data-link` | A guest asked for their data at `/my-data` | yes | account |
 | `crew-removed-notice` | A crew member's account was deleted, to owners and admins | | transactional |
+| `member-access-notice` | What a member set up was disconnected, paused or needs review after they lost access, to the other owners (counts only) | | transactional |
 | `retention-notice` | A retention policy will remove guests' details, to owners | | transactional |
 | `email-template-test` | Template test to the member's own inbox | | transactional |
 | `event-broadcast-test` | Broadcast test to the sender's own inbox | | transactional |
@@ -79,15 +80,15 @@ Every email Yuyu sends goes through the transactional outbox. A business change 
 - **Delivery-time checks** drop rows that no longer apply, without sending. A ticket confirmation, approval, team addition or broadcast is dropped when the recipient is no longer one of the registration's addresses (`stillAddressedTo`), so mail follows an address an organiser has corrected. An `event-broadcast` row is also dropped if the RSVP left the audience after queueing (`rsvpMatchesBroadcastAudience`), and a `feedback-certificate` row when the response was already claimed or the registration is no longer eligible. An opt-out-able message is dropped when its address opted out or is suppressed (`deliveryPreference`), and any message addressed to an anonymised placeholder (`isAnonymisedEmail`) is dropped before it uses the send allowance.
 - **Hard bounces** (an `RCPT TO` or `DATA` refusal with an RFC 3463 code such as `5.1.1`) finish the message at once instead of retrying it, and suppress the address for non-essential mail. Soft bounces are counted and retried as usual. See [Bounces and complaints](/features/email-bounces).
 
-### Claim order and fair turns between organisations
+### Claim order and fair turns between owners and organisations
 
 `dueMessages` decides which due rows a batch claims:
 
-1. **Account kinds first** (`ACCOUNT_OUTBOX_KINDS`: `password-reset`, `email-verification`, `collaborator-invite`, `email-change-verification`, `account-deletion-scheduled`, `guest-data-link`), oldest first, so a burst of sign-up confirmations can never hold back someone trying to sign in.
-2. **Everything else takes turns between organisations.** Each message carries `OutboxMessage.organisationId` (rows without one form one group). The query takes each organisation's oldest message, then each one's second, and so on. Within a turn, lower tiers (below) go first across organisations, then the organisation served least recently (the `DeliveryTurn` table, queue `email`), then the oldest message.
+1. **Account kinds and all other mail are two classes that alternate.** Account kinds (`ACCOUNT_OUTBOX_KINDS`: `password-reset`, `email-verification`, `collaborator-invite`, `email-change-verification`, `account-deletion-scheduled`, `guest-data-link`) are taken oldest first. While both classes have mail waiting, a batch takes one from each in turn (`shareOutboxBatch` in `lib/outbox.ts`). Account mail starts the batch unless an account email was the last one sent (`accountMailGoesFirst` and `markEmailClassServed` in `lib/deliveryTurn.ts`: two `DeliveryTurn` rows under the queue `email-class`), so the halves hold across passes however few emails one pass sends. A class with nothing waiting leaves the whole batch to the other. A password reset queued behind a backlog therefore leaves with the next send or the one after, and a burst of account mail can't hold back tickets either.
+2. **Everything else takes turns between owners, then between each owner's organisations.** Each message carries `OutboxMessage.organisationId`. Organisations whose first owner (the earliest `OWNER` membership, read from `Membership` by the query) is the same account share one turn, so creating more organisations never earns a larger share of the send rate. Rows without an organisation form one group, and rows of organisations that no longer have an owner another. Inside an owner's turn, that owner's organisations take turns: each organisation's oldest message, then each one's second, and so on. Across owners, within a turn, lower tiers (below) go first, then the owner served least recently (the latest `DeliveryTurn` time, queue `email`, of any organisation whose first owner the account is), then the oldest message. No account id is stored in `DeliveryTurn`. An instance with one organisation per owner sends in the same order as before.
 3. **Tiers** order each organisation's own queue (which message is its first, second and so on) and the messages within one turn: transactional kinds, then mail caused by a public form (guests' own sign-up confirmations, `rsvp-confirmation` with `guestInitiated`, `registration-sign-in` notices and `feedback-certificate` links), then the bulk kinds (`BULK_OUTBOX_KINDS`).
 
-So one organisation's backlog, such as a large broadcast or a flood of anonymous sign-ups, only delays that organisation's own mail. Organisation webhooks take turns the same way on their own timer, beside the email drain (see [Webhooks](/api/webhooks)).
+So one owner's backlog, such as a large broadcast or a flood of anonymous sign-ups, only delays that owner's own mail. Organisation webhooks take turns the same way on their own timer, beside the email drain (see [Webhooks](/api/webhooks)).
 
 ### Guest confirmation pacing
 
@@ -106,7 +107,7 @@ Each pass logs in to SMTP **once** and sends over one pooled connection (`withPo
 - Unauthenticated SMTP is refused unless `smtpAllowUnauthenticated` is set for a private relay.
 - Transports set `disableFileAccess` and `disableUrlAccess`, with timeouts of 30 s for connection and greeting and 60 s for the socket.
 
-**SMTP failures.** Only failures that certainly happened before a message (login, never connected, greeting or hello refused, setup timeouts: `isSmtpErrorBeforeMessage`) return it to the queue without using an attempt. They pause the pass and raise one "Email delivery paused" alert. A connection reset, timeout or `421` while a message was being sent uses an attempt with the normal backoff and still ends the pass, so a message that breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit. The decisions are in Yuyu's `docs/DECISIONS.md`: 2026-12-22 (sending rate), 2026-12-23 (pre-message failures, account email first) and 2027-01-03 (turns between organisations, guest sign-up mail). A Gmail login lockout in November came from one SMTP login per email, which is why a pass now logs in once. The default stays at 20 a minute, so Gmail and Workspace instances keep working, while an operator on a provider that allows more can raise it.
+**SMTP failures.** Only failures that certainly happened before a message (login, never connected, greeting or hello refused, setup timeouts: `isSmtpErrorBeforeMessage`) return it to the queue without using an attempt. They pause the pass and raise one "Email delivery paused" alert. A connection reset, timeout or `421` while a message was being sent uses an attempt with the normal backoff and still ends the pass, so a message that breaks the connection cannot stay first in line, and one the server may already have accepted is not resent without limit. The decisions are in Yuyu's `docs/DECISIONS.md`: 2026-12-22 (sending rate), 2026-12-23 (pre-message failures, account email first), 2027-01-03 (turns between organisations, guest sign-up mail) and 2026-12-28 (account mail and other mail alternate, turns per owner). A Gmail login lockout in November came from one SMTP login per email, which is why a pass now logs in once. The default stays at 20 a minute, so Gmail and Workspace instances keep working, while an operator on a provider that allows more can raise it.
 
 ### Names and branding in email
 
@@ -151,12 +152,12 @@ The same cores back the mobile endpoints under `…/broadcasts` (see [Mobile API
 
 ### Limits on guest mail
 
-Public sign-up forms are what fill most inboxes, so their limits are keyed on the mailbox rather than the address as typed. `rsvpEmail` (10 a minute) counts per mailbox (`mailboxKey` in `lib/mailboxKey.ts`: lower case, `+tag` dropped, dots ignored for Gmail), and `rsvpIpDaily` allows 1,000 guest sign-ups per client address a day. See [Registration and RSVP](/features/registration-and-rsvp).
+Public sign-up forms are what fill most inboxes, so their limits are keyed on the mailbox rather than the address as typed. `rsvpEmail` (10 a minute) counts per mailbox (`mailboxKey` in `lib/mailboxKey.ts`: lower case, `+tag` dropped, dots ignored for Gmail), and `rsvpIpDaily` allows 1,000 guest sign-ups per client address a day. A mailbox also receives at most 60 guest sign-up emails an hour and 120 a day (`rsvpEmailHourly`, `rsvpEmailDaily`), counted when an email is actually queued to a typed address (`recordGuestConfirmation` in `lib/rateLimit.ts`). These caps bound guest registration email only: speaker proposal receipts, follow confirmations, manage-link emails, guests' data links and account mail have their own per-mailbox limits. See [Registration and RSVP](/features/registration-and-rsvp).
 
 ## Invariants
 
 - **Never send SMTP from a request path.** Always enqueue an outbox row, inside the business transaction where possible. The request returns once the row is committed.
-- **Set `organisationId` on new rows** for anything that belongs to an organisation, so the message takes part in fair turns. Account access kinds are the only ones that skip turns.
+- **Set `organisationId` on new rows** for anything that belongs to an organisation, so the message takes part in fair turns. Account access kinds are the only ones outside the turns between owners; they alternate with all other mail instead.
 - **New audience-wide kinds go in `BULK_OUTBOX_KINDS`**, so they cannot starve transactional mail.
 - **Kinds added after 1.0 go in `OUTBOX_KINDS_ADDED_AFTER_1_0`.** During a rolling upgrade an older worker fails unknown kinds permanently, and the new release requeues those rows once.
 - **Capability-bearing kinds must be listed in `containsCapability`**, so their tokens are deleted after delivery and never retained as history. Prefer ids in the payload and a link signed at send time.

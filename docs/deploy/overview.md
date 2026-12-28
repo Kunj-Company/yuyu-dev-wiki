@@ -7,7 +7,7 @@ Yuyu ships as two container images and expects you to bring the backing services
 | Path | Use it when | Guide |
 | --- | --- | --- |
 | Docker on a single host | One VM or container host, no Kubernetes. You run `docker run` yourself and put a reverse proxy in front | [Docker on a single host](/deploy/docker) |
-| Kubernetes with Helm | You already run a cluster and want rolling upgrades, probes, an optional HPA, PDB and NetworkPolicy, and a migration hook | [Kubernetes with Helm](/deploy/kubernetes) |
+| Kubernetes with Helm | You already run a cluster and want rolling upgrades, probes, a NetworkPolicy, an optional HPA and PDB, and a migration hook | [Kubernetes with Helm](/deploy/kubernetes) |
 | Staging with Compose | A disposable VM for testing a release. All services run in one Compose project | [Staging environment](/deploy/staging) |
 
 ::: warning There is no production Compose stack
