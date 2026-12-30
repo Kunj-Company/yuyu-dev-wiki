@@ -7,12 +7,12 @@ Yuyu ships as two Docker images built from one `Dockerfile`: an application imag
 | Path | Role |
 | --- | --- |
 | `Dockerfile` | Multi-stage build: `deps`, `migrator-deps`, `migrator`, `builder`, `runner`. Every `FROM` is pinned to one `node:22-alpine` digest |
-| `.dockerignore` | Excludes everything `.gitignore` does |
+| `.dockerignore` | Excludes everything `.gitignore` does, including every `.env*` file except `.env.example` |
 | `docker-compose.yml` | Local development PostgreSQL only, on `127.0.0.1` |
-| `compose.staging.yml`, `.env.staging.example` | Disposable single-host staging stack. Uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`, so it is not for production |
-| `charts/yuyu/` | Helm chart 0.3.0: Deployment, Service, ServiceAccount, Ingress, HPA, PDB, NetworkPolicy, migration Job |
+| `compose.staging.yml`, `.env.staging.example`, `.env.staging.services.example`, `scripts/staging/postgres-app-role.sql` | Disposable single-host staging stack. Uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`, so it is not for production |
+| `charts/yuyu/` | Helm chart 0.3.1: Deployment, Service, ServiceAccount, Ingress, HPA, PDB, NetworkPolicy, migration Job and its own ServiceAccount |
 | `.github/workflows/publish-images.yml` | Builds and pushes both images to Docker Hub after a green Quality gate on `main` |
-| `.github/dependabot.yml` | Weekly npm, GitHub Actions and Docker base-image updates |
+| `.github/dependabot.yml` | Weekly npm, GitHub Actions, Docker base-image and Compose image updates |
 | `scripts/check-production-env.mjs` | `npm run production:check` preflight |
 | `scripts/production-secret-rules.mjs`, `scripts/database-tls-rules.mjs`, `scripts/transport-relaxations.mjs` | Rules shared by the preflight and the server startup check |
 | `scripts/verify-production-schema.mjs` | `npm run db:verify` schema contract check |
@@ -50,15 +50,15 @@ flowchart LR
 | `deps` | `node:22-alpine` (pinned digest) | `npm ci`. Copies `prisma/schema.prisma` first so the Prisma `postinstall` works |
 | `migrator-deps` | `node:22-alpine` (pinned digest) | `npm ci --omit=dev`: production dependencies only. The Prisma CLI is a production dependency for this reason |
 | `migrator` | `migrator-deps` | Adds `prisma/` and `verify-production-schema.mjs`, `check-instance-secrets.mjs` and `clear-invalid-upload-urls.mjs`. `USER 1000:1000` (the `node` user). `CMD npx prisma migrate deploy` |
-| `builder` | `node:22-alpine` (pinned digest) | `ARG NEXT_PUBLIC_BASE_URL`, `prisma generate`, `npm run build`. The Server Actions key comes from a BuildKit secret mount (`required=true`) |
-| `runner` | `node:22-alpine` (pinned digest) | `NODE_ENV=production`, `UV_THREADPOOL_SIZE=16`, `font-dejavu` (for Sharp-rendered tickets and certificates), non-root user `nextjs` (uid 1001), standalone output, `.env`, `.env.local`, `.env.production` and `.env.development` deleted, `ARG YUYU_BUILD_SHA`, `HEALTHCHECK` on `/api/health`, `CMD node server.js` on port 3000 |
+| `builder` | `node:22-alpine` (pinned digest) | `ARG NEXT_PUBLIC_BASE_URL`, `prisma generate`, `npm run build`. The build-only salt comes from the BuildKit secret `next_build_action_salt` (`required=true`), exposed to the build as `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` so Next.js derives stable Server Action ids from it |
+| `runner` | `node:22-alpine` (pinned digest) | `NODE_ENV=production`, `UV_THREADPOOL_SIZE=16`, `font-dejavu` (for Sharp-rendered tickets and certificates), non-root user `nextjs` (uid 1001), standalone output with root-owned application files (only `.next/cache` belongs to `nextjs`), `.env`, `.env.local`, `.env.production` and `.env.development` deleted, the marker `.next/BUILD_ACTION_SALT`, `ARG YUYU_BUILD_SHA`, `HEALTHCHECK` on `/api/health`, `CMD node server.js` on port 3000 |
 
 The four `FROM` lines name the same digest and must be updated together (Dependabot proposes base-image updates). `tests/unit/container-image-hardening.test.ts` checks the pinning and the `.dockerignore` rules, and `tests/unit/migrator-audit-coverage.test.ts` checks that the migrator installs production dependencies only, so `npm audit --omit=dev` covers it.
 
 ```bash
 docker build --target migrator -t registry.example.com/yuyu-migrator:VERSION .
 docker build --target runner \
-  --secret id=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,env=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY \
+  --secret id=next_build_action_salt,env=NEXT_BUILD_ACTION_SALT \
   --build-arg NEXT_PUBLIC_BASE_URL="$NEXT_PUBLIC_BASE_URL" \
   --build-arg YUYU_BUILD_SHA="$(git rev-parse HEAD)" \
   -t registry.example.com/yuyu:VERSION .
@@ -68,7 +68,8 @@ Rules for building:
 
 - Build both images from the same commit and give them the same immutable tag. Never deploy `latest`.
 - Two settings are build-visible: `NEXT_PUBLIC_BASE_URL` and `ALLOWED_ACTION_ORIGINS`. The Dockerfile passes only the first; add an `ARG` and `ENV` for the second if you use it, and set it at runtime too ([Configuration](/reference/configuration#server-action-origins)). Changing either means a rebuild.
-- The runtime needs the same `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that the build used.
+- Keep `NEXT_BUILD_ACTION_SALT` stable for the instance; it is stored in the image and is not a runtime secret. The runtime `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is never given to the build, must be the same on every replica, and must differ from the salt: a server started from an image built by the Dockerfile refuses to start when they are equal. Images built before this rule contain the runtime key; keep them private.
+- Run the image with the hardening flags in [Docker on a single host](/deploy/docker#_5-start-the-application): read-only root filesystem, `tmpfs` for `/tmp` and `/app/.next/cache`, no capabilities, `no-new-privileges`, memory and process limits.
 - `YUYU_BUILD_SHA` is shown as `X-Yuyu-Build` on the authenticated `/api/health/db` and under Super admin → Monitoring, never on a public route.
 - Building outside Docker needs Node.js 22.12 or later.
 - The `runner` image has neither the Prisma CLI nor the ops scripts (only the `prisma/` schema and migrations directory is copied). Run `storage:migrate`, `db:backup` and `db:restore` from a trusted checkout.
@@ -80,14 +81,14 @@ Rules for building:
 - `<namespace>/yuyu-migrator:sha-<commit>-<run id>-<attempt>`
 - `<namespace>/yuyu:sha-<commit>-<run id>-<attempt>`
 
-The job summary records both digests. It needs the repository variables `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE` and `NEXT_PUBLIC_BASE_URL` (an HTTPS origin with no trailing slash), and the secrets `DOCKERHUB_TOKEN` and `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`. Details in [CI/CD](/deploy/ci-cd).
+The job summary records both digests. It needs the repository variables `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE` and `NEXT_PUBLIC_BASE_URL` (an HTTPS origin with no trailing slash), and the secrets `DOCKERHUB_TOKEN` and `NEXT_BUILD_ACTION_SALT`. Details in [CI/CD](/deploy/ci-cd).
 
 ## Compose files
 
 | File | Use | Notes |
 | --- | --- | --- |
 | `docker-compose.yml` | Local development | Only `postgres:16-alpine` (`yuyu` / `yuyu_dev`), published on `127.0.0.1:5432` only, because its password is public |
-| `compose.staging.yml` | Isolated staging VM | PostgreSQL, Redis, MinIO (and `minio-init`, which creates a private bucket and the app's own MinIO user), Mailpit, `migrate` (migrator target), and `app` on `127.0.0.1:3001`. MinIO, `mc` and Mailpit are pinned to release tags. Both app containers read `.env.staging`, which sets `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` |
+| `compose.staging.yml` | Isolated staging VM | PostgreSQL, `postgres-roles` (creates the non-superuser application role `yuyu_app` after every migration), Redis, MinIO (and `minio-init`, which creates a private bucket and the app's own MinIO user), Mailpit (UI behind a login), `migrate` (migrator target, owner role), and `app` on `127.0.0.1:3001` (read-only root filesystem, no capabilities, memory and process limits). PostgreSQL, Redis and Mailpit are pinned by digest; MinIO and `mc` by release tag. `app` reads `.env.staging`, which sets `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`; service passwords and the build-only salt are in `.env.staging.services`, which Compose reads only for interpolation ([Staging](/deploy/staging)) |
 
 ::: warning
 The repository has no production Compose stack. Do not use either file for real attendee data.
@@ -95,7 +96,7 @@ The repository has no production Compose stack. Do not use either file for real 
 
 ## Helm chart
 
-`charts/yuyu` (chart `0.3.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`).
+`charts/yuyu` (chart `0.3.1`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`).
 
 | Value | Default | Notes |
 | --- | --- | --- |
@@ -124,13 +125,15 @@ The repository has no production Compose stack. Do not use either file for real 
 | `migration.image.*` | `ghcr.io/your-org/yuyu-migrator`, optional `digest` | Same tag as the app |
 | `migration.existingSecret` / `.secretKeys` / `.envFromSecret` | `""` / `[DATABASE_URL]` / `false` | The Job receives only these keys (plus `MFA_ENCRYPTION_KEY` with `checkInstanceSecrets`), and the Secret it reads must hold all of them, or the Job stops with `CreateContainerConfigError` |
 | `migration.podSecurityContext` / `.securityContext` | uid and gid 1000, non-root | Matches the migrator image's `node` user |
+| `migration.readOnlyRootFilesystem.enabled` / `.writablePaths` | `true` / `/tmp` and `/home/node` (64Mi each) as `emptyDir` | Since chart 0.3.1 |
+| `migration.serviceAccount.create` / `.name` | `true` / `""` | Since chart 0.3.1: the Job's own hook ServiceAccount, no API token. `create=false` with an empty name uses the namespace's `default` account |
 | `migration.resources` | Requests 100m, 256Mi. Limits 1 CPU, 1Gi | |
 | `migration.backoffLimit` / `.activeDeadlineSeconds` / `.ttlSecondsAfterFinished` | `1` / `300` / `86400` | |
 | `migration.checkInstanceSecrets` | `false` | When `true`, the Job runs `npx prisma migrate deploy && node scripts/check-instance-secrets.mjs` |
 
 ### Migration job
 
-`templates/migration-job.yaml` has the hook annotations `pre-install,pre-upgrade`, weight `-5`, and deletion policy `before-hook-creation,hook-succeeded`. Its pod has its own labels (`app.kubernetes.io/component: migration`), so the Service, PDB and HPA never count it, and runs under the namespace's `default` ServiceAccount with no token. A failed migration blocks the rollout. The Job needs only PostgreSQL and DNS egress, and the NetworkPolicy for it is a hook of weight `-10`. `tests/unit/helm-chart-hardening.test.ts` checks these properties.
+`templates/migration-job.yaml` has the hook annotations `pre-install,pre-upgrade`, weight `-5`, and deletion policy `before-hook-creation,hook-succeeded`. Its pod has its own labels (`app.kubernetes.io/component: migration`), so the Service, PDB and HPA never count it, and runs under its own ServiceAccount (a hook of weight `-10`, deleted with the Job when it succeeds) with no token and a read-only root filesystem. A failed migration blocks the rollout. The Job needs only PostgreSQL and DNS egress, and the NetworkPolicy for it is a hook of weight `-10`. `tests/unit/helm-chart-hardening.test.ts` checks these properties.
 
 ### Probes
 
@@ -172,7 +175,7 @@ Also configure an independent scheduler to call `POST /api/internal/outbox` ever
 | --- | --- |
 | Multiple replicas | All replicas must share one `REDIS_URL` (`rediss://`). Rate limits, the email send budget and live check-in pub/sub go through it. Without Redis, the in-process fallback reaches only tickets on the same instance |
 | Database connections | Set `connection_limit` and `pool_timeout` in `DATABASE_URL`. Keep replicas (or the HPA maximum) × `connection_limit`, plus the migration job, below `max_connections` |
-| Server Actions | Every replica uses the same `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` as the build |
+| Server Actions | Every replica uses the same runtime `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, different from the image's build-only salt |
 | MFA key | `MFA_ENCRYPTION_KEY` is identical on every pod and job. After rotating the Secret, restart all pods together (`kubectl rollout restart`), because `envFrom` is read only at pod start |
 | Thread pool | `UV_THREADPOOL_SIZE=16` (image and chart) keeps image rendering from starving bcrypt, zlib and DNS. Heavy image jobs also take one of two slots per process (`lib/imageWork.ts`) |
 | SSE proxy buffering | `GET /api/ticket/:token/events` is a long-lived `text/event-stream`. It sends `X-Accel-Buffering: no` and a heartbeat every 25 s. The proxy must not buffer it and must allow idle reads of at least 30 s. For ingress-nginx, use `nginx.ingress.kubernetes.io/proxy-buffering: "off"` and `proxy-read-timeout: "60"`. Each process holds at most 5,000 streams, 200 per address and 4 per ticket |
@@ -188,8 +191,8 @@ Also configure an independent scheduler to call `POST /api/internal/outbox` ever
 | Command | Behaviour |
 | --- | --- |
 | `npm run db:backup` | Loads `.env` if present (injected values win). Reads only `DATABASE_URL`, requires its TLS setting, and gives the PostgreSQL tools the same certificate verification as the app. Checks free space (database size plus 20% plus 256 MiB). Writes a compressed custom-format archive and a SHA-256 sidecar to the git-ignored `backups/` directory, owner-only, keeping the newest seven pairs |
-| `BACKUP_AGE_RECIPIENT=age1... npm run db:backup` | Encrypts the archive with age (`*.dump.age`). Restore needs `BACKUP_AGE_IDENTITY_FILE` |
-| `npm run db:backup -- --s3-bucket ... --s3-region ... --s3-endpoint ... --s3-prefix ...` | Also uploads to a dedicated private backup bucket. The credential comes from `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY`, or the AWS SDK default chain. The endpoint must be HTTPS. Optional `--s3-server-side-encryption AES256` or `aws:kms` (with `--s3-kms-key-id`) and `--s3-force-path-style`. The old `--s3-access-key-id` and `--s3-secret-access-key` arguments still work with a warning |
+| `BACKUP_AGE_RECIPIENT=age1... npm run db:backup` | Encrypts the archive with age (`*.dump.age`). Restore needs `BACKUP_AGE_IDENTITY_FILE`. Without a recipient the archive is written with a warning on stderr, and S3 uploads are refused (exit 1) unless `--allow-unencrypted` or `BACKUP_ALLOW_UNENCRYPTED=1` is given |
+| `npm run db:backup -- --s3-bucket ... --s3-region ... --s3-endpoint ... --s3-prefix ...` | Also uploads to a dedicated private backup bucket. The credential comes from `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY`, or the AWS SDK default chain. The endpoint must be HTTPS. Uploads request `AES256` server-side encryption by default; `--s3-server-side-encryption aws:kms` (with `--s3-kms-key-id`) uses KMS, and `none` is for stores that reject the header. Optional `--s3-force-path-style`. The old `--s3-access-key-id` and `--s3-secret-access-key` arguments still work with a warning |
 | `npm run db:restore -- --file backups/<archive>.dump --production --confirm-database <name>` | Destructive. Refuses development, test and localhost targets. Takes a local safety backup first, then runs migration status and the schema check |
 | `npm run db:restore -- --s3-key <prefix>/<archive>.dump <same S3 flags> --production --confirm-database <name>` | Downloads, verifies the checksum, restores, and removes the temporary copy |
 | `--via-local-tunnel` | Lets a restore go through a local proxy or SSH tunnel. Development and test database names are still refused |

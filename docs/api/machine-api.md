@@ -64,6 +64,8 @@ Authorization: Bearer yuyu_v1_cr0123456789abcdef0123456789abcdef.<43-character s
 
 The scheme name is case-insensitive. Invalid, unknown, expired, revoked and disabled credentials all get the same `401 INVALID_CREDENTIAL` with `WWW-Authenticate: Bearer realm="Yuyu API"`.
 
+A well-formed credential whose id exists but whose secret is wrong (a mistyped, truncated or leaked value) gets the same `401`. Each one counts against the credential's `apiCredentialFailure` bucket (`lib/api/v1/credentials.ts`), and the first in each hour is audited as `API_CREDENTIAL_AUTH_FAILED` with the organisation, the credential and its client id only (never the presented value or the caller's address); the action is listed on the super-admin Security page. The right secret is never refused because of earlier failures: the id travels inside the token, so a lockout would let anyone holding an old or partial token shut a working client out. Malformed values and unknown ids are refused before any lookup and are not counted. The same applies to API credentials presented to [`POST /api/mcp`](/api/mcp).
+
 ### Rotation
 
 Rotation needs no downtime. Create a second credential on the same client, deploy it to the consumer, verify it, then revoke the old one. Disabling the client (`ApiClientStatus.DISABLED`) rejects all of its credentials immediately. Store credentials in a secrets manager, never in URLs, source control, logs or analytics.
@@ -300,6 +302,7 @@ The client address for the proxy bucket is read only from the header a trusted p
 | Client and credential management | `API_CLIENT_CREATED`, `API_CLIENT_SCOPES_CHANGED`, `API_CREDENTIAL_CREATED`, `API_CREDENTIAL_REVOKED`, `API_CLIENT_DISABLED`, `API_CLIENT_ENABLED`, without secrets |
 | Every write | The core's own action (the same one the dashboard records, for example `CHECK_IN_RECORDED` and `CHECK_IN_UNDONE`), with `AuditEvent.actorApiClientId` set and `actorUserId` null (`actorAuditFields`) |
 | Reads | Not audited per request. `lastUsedAt` is updated at most once an hour, in `after()` |
+| A wrong secret for an existing credential | `API_CREDENTIAL_AUTH_FAILED`, the first in each hour per credential (`apiCredentialFailure`, ids only) |
 
 Writes also fire the same organisation webhooks as the dashboard, after commit, and mark the registration for its event's [integration syncs](/features/integrations).
 

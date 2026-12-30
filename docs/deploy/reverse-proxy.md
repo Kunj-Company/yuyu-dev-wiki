@@ -17,6 +17,17 @@ The repository ships one proxy configuration, the nginx block in `docs/DEPLOYMEN
 
 If Cloudflare proxies the app, disable Email Address Obfuscation for the hostname. Yuyu sends `Cache-Control: no-transform` on HTML so Cloudflare does not inject its unsigned email-decoder script into pages protected by the nonce-based CSP.
 
+### Page caching
+
+`proxy.ts` sets `Cache-Control` on every page, so a CDN or proxy cache must honour it and not cache HTML on its own rules:
+
+| Request | `Cache-Control` |
+| --- | --- |
+| Signed-in requests, and pages with a token in the URL (tickets, team and solo links, attendance confirmation, crew sign-up, invitations, password reset, email verification) | `private, no-cache, no-store, max-age=0, must-revalidate, no-transform` |
+| Every other page, signed out | `private, no-cache, no-transform`. Each page carries its request's CSP nonce, so no shared cache may keep it; the browser revalidates and keeps its back-forward cache |
+| `/sw.js` | `no-cache, no-store, must-revalidate, no-transform` |
+| Public files, generated share images and `/.well-known/` files | Their own caching (`/.well-known/security.txt`: `public, max-age=86400`) |
+
 ## What the edge must do
 
 | Requirement | Why |

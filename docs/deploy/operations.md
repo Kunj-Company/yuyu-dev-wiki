@@ -45,7 +45,8 @@ age-keygen -o yuyu-backup.key      # once, on a trusted machine; use the "Public
 - The backup host needs only the `age` command and the public key. Keep the private key off it, for example in the secrets manager or offline with the disaster-recovery documents.
 - **A lost private key means the encrypted backups cannot be restored.**
 - To restore an encrypted archive, set `BACKUP_AGE_IDENTITY_FILE` to the private key file for that command only. The decrypted copy is owner-only and removed when the command ends, also when it is interrupted.
-- Without `BACKUP_AGE_RECIPIENT`, archives stay plaintext `.dump` files, each a complete readable copy of the database protected only by file permissions, the disk and the bucket.
+- Without `BACKUP_AGE_RECIPIENT`, archives stay plaintext `.dump` files, each a complete readable copy of the database protected only by file permissions, the disk and the bucket. That copy includes working ticket, pass, team join, crew sign-up, certificate and sponsor booth links, which are stored as is so Yuyu can show them again ([Security checklist](/reference/security-checklist)).
+- Without `BACKUP_AGE_RECIPIENT`, `db:backup` still writes the local archive and exits 0, but prints a boxed `WARNING: this backup is NOT encrypted` on stderr. With `--s3-bucket` it writes the local archive and the warning, then **refuses the upload** and exits 1, naming the archive it kept. Pass `--allow-unencrypted` (or set `BACKUP_ALLOW_UNENCRYPTED=1`) only when a plaintext archive is intended: it silences the warning and allows the upload. The script cannot reach the alerts webhook, so the warning is on stderr only; watch the job's output.
 
 ### Copy to a backup bucket
 
@@ -58,15 +59,14 @@ npm run db:backup -- \
   --s3-bucket yuyu-production-backups \
   --s3-region region-name \
   --s3-endpoint https://s3.example.com \
-  --s3-prefix yuyu-production \
-  --s3-server-side-encryption AES256
+  --s3-prefix yuyu-production
 unset BACKUP_S3_SECRET_ACCESS_KEY BACKUP_S3_ACCESS_KEY_ID
 ```
 
 - `--s3-bucket`, `--s3-region` and `--s3-endpoint` (HTTPS) are required for any S3 operation.
 - The credential comes from `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY` (both or neither). With neither, the AWS SDK default chain applies (a workload role, `AWS_*` variables, a shared profile). The application's `S3_ACCESS_KEY_ID` is never used.
 - The old `--s3-access-key-id` and `--s3-secret-access-key` arguments still work but print a warning, because a command line is visible in the process list and the shell history. When both are given, the environment wins.
-- `--s3-server-side-encryption AES256` or `aws:kms` (optionally with `--s3-kms-key-id`) asks the provider to encrypt the archive and its metadata at rest. It is optional because some S3-compatible stores reject the header; enable default bucket encryption there instead.
+- Uploads ask the provider to encrypt the archive and its metadata at rest with `AES256` (SSE-S3) by default. `--s3-server-side-encryption aws:kms` (optionally with `--s3-kms-key-id`) uses a KMS key instead. Some S3-compatible stores reject the header (MinIO without a KMS, for example): the upload then fails with the store's error code and a message naming `--s3-server-side-encryption none`. Use that option for such stores and enable default encryption on the bucket. Other upload failures show the provider's error code (`AccessDenied`, `NoSuchBucket` and so on) but not its message. The local archive is kept either way.
 - Add `--s3-force-path-style` only for providers that need it. Grant the credential only the object operations for the chosen prefix.
 
 The backup fields in Super admin, Settings are display-only. They neither run, retain nor restore backups. Keep real backup controls with your database provider and record successful backups and drills.
@@ -129,6 +129,7 @@ Past 300 guest self sign-ups on one event in an hour (`GUEST_CONFIRMATIONS_PER_E
 - A failure that certainly happened before a message (login, never connected, greeting or hello refused, setup timeouts) pauses the pass and returns the message to the queue without using a retry.
 - A connection reset, timeout or `421` while a message was being sent also pauses the pass, but uses one of that message's retries, so a message that itself breaks the connection cannot hold the head of the queue and is not resent without limit (`isSmtpErrorBeforeMessage`).
 - Retry delays are `2^attempts` minutes, at most 60 (password-reset and email-verification messages at most 8), and a message fails terminally after 8 attempts or a permanent error.
+- Claiming a message counts an attempt. A claim left behind by a worker that stopped while sending goes back to the queue while attempts remain. When the eighth attempt was such a claim, the next pass fails the message without sending it: it shows as `Worker stopped while sending; no attempts left`, counts as failed on its broadcast, and raises an error alert that names the earlier failure if there was one. A message that carries a private link is deleted instead of kept as failed.
 
 ### Recovery scheduler
 
@@ -185,7 +186,7 @@ Retention: sent and failed non-capability outbox rows are purged after `OUTBOX_R
 | `GET /api/health/db` | `Authorization: Bearer $HEALTHCHECK_SECRET` | Readiness. Runs `SELECT 1`. 404 without the exact bearer. Sends `X-Yuyu-Build` (first 12 characters of the commit) when the image was built with `YUYU_BUILD_SHA` |
 | `POST /api/internal/outbox` | `Authorization: Bearer $CRON_SECRET` | Recovery trigger, see above |
 
-Never put either bearer value in a URL or log. Redis is not covered by any built-in probe, so monitor it directly. Super admin → Monitoring shows the build commit, and "Insecure test mode ON" if the server runs in the CI test mode.
+Never put either bearer value in a URL or log. Redis is not covered by any built-in probe, so monitor it directly. Super admin → Monitoring shows the build commit, and "Insecure test mode ON" if the server runs in the CI test mode. That mode starts only on a GitHub Actions runner or with `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1`; anywhere else a production server with `CI=true` and `ALLOW_INSECURE_PRODUCTION_TESTS=1` refuses to start.
 
 ### What to alert on
 
@@ -202,7 +203,13 @@ A provider's acceptance response is only SMTP handoff, not inbox placement. Yuyu
 
 ### The alerts webhook
 
-Configure it in Super admin, Settings (needs a fresh TOTP step-up). It takes a Mattermost or Slack-compatible incoming-webhook URL, which must be `https:` in production and must not embed user info. The URL carries its own credential, so it is encrypted like the SMTP password and only its host is shown. Use **Send test message** after saving.
+Configure it in Super admin, Settings (needs a fresh TOTP step-up). It takes a Mattermost or Slack-compatible incoming-webhook URL, which must be `https:` in production and must not embed user info. The URL carries its own credential, so it is encrypted like the SMTP password and only its host is shown. Use **Send test message** after saving: it reports that the message was sent, the HTTP status the webhook gave, that the address is not allowed, or "Could not reach the webhook" (DNS, connection, TLS and timeouts alike).
+
+The URL follows the [organisation webhook target rules](/api/webhooks) (`lib/opsWebhookTransport.ts`): a public host on port 443 or 8443, no local or internal host names, and every resolved address public unicast. It is checked on save, on **Send test message** and before every post; the connection is pinned to the checked address, redirects are not followed and the response body is never read.
+
+- For an alert chat server on your own network (a self-hosted Mattermost on a private address), set `OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS=1` on the server. It is honoured in production, applies to the alerts webhook only (never to organisation webhooks), and the URL must still be `https:` in production. `WEBHOOKS_ALLOW_PRIVATE_TARGETS` also lifts the rules, outside production only.
+- Neither switch allows link-local addresses (`169.254.0.0/16`, `fe80::/10`), nor, in production, loopback addresses and `localhost`.
+- **After upgrading**, an instance whose saved alerts URL is on a private address or another port stops posting alerts until the variable is set (or the URL changed), and each process logs one line saying so.
 
 When enabled, each app process posts:
 
@@ -212,7 +219,7 @@ When enabled, each app process posts:
 - outbox email delivery failures with the SMTP error code, and failed scheduler runs
 - browser crashes caught by the app's error boundaries, through `POST /api/client-errors`
 - an *Instance started* note whenever a process boots, which marks deploys and restarts
-- at each start: an error when the server runs in the CI test mode outside a GitHub Actions runner, and (only with **Include warnings** on, because it is a warning) a note when the super-admin account has no authenticator
+- at each start: an error when the server runs in the CI test mode outside a GitHub Actions runner (possible only with `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1`), and (only with **Include warnings** on, because it is a warning) a note when the super-admin account has no authenticator
 - a door station locked after too many wrong PINs, and the guest-confirmation pacing warning
 
 Behaviour to know (`lib/opsAlerts.ts`):
@@ -222,7 +229,7 @@ Behaviour to know (`lib/opsAlerts.ts`):
 - Identical alerts collapse for five minutes with a repeat count afterwards. Each process sends at most 30 alerts a minute, and browser reports have their own budget of 5 a minute.
 - Delivery is best effort with a 5 second timeout and never fails the request that raised it.
 - Each process re-reads the setting at most every 60 seconds, so a change reaches other replicas within a minute. With several replicas expect one *Instance started* note per replica.
-- Every app process needs outbound HTTPS to the webhook host.
+- Every app process needs outbound HTTPS to the webhook host (port 443 or 8443).
 
 ### Organisation webhooks
 
@@ -237,16 +244,19 @@ The server checks key formats and the [secret rules](/reference/configuration#se
 | `AUTH_SECRET` | Runtime env | Rotate through the secrets manager and restart all app processes. **Signs everyone out** (`CHANGELOG.md` upgrade notes). Recovery codes issued before the MFA key-derivation change are keyed with it |
 | `CRON_SECRET` | Runtime env and your scheduler | Update the secret and the scheduler's header together, then restart all app processes. Until both match, the scheduler gets 404s and only the in-process worker runs |
 | `HEALTHCHECK_SECRET` | Runtime env and monitors | Update the secret, restart all processes, then update monitors. On Helm the readiness probe reads it from the container environment, so restart all pods together |
-| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | Build-time secret and runtime env | A new key needs a new image build and the same value at runtime. Rotating it invalidates outstanding Server Action forms. Schedule it for a quiet period. If it equals `MFA_ENCRYPTION_KEY`, rotate this one, not the MFA key |
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | Runtime env only | The image never contains it. Change it in the runtime environment and restart every replica (a rolling restart is fine); no rebuild is needed. Rotating it invalidates outstanding Server Action forms. It must differ from the image's build-only `NEXT_BUILD_ACTION_SALT` and from `MFA_ENCRYPTION_KEY`; if it equals the MFA key, rotate this one, not the MFA key. Images built before the build-only salt existed contain the key: keep them private |
+| `NEXT_BUILD_ACTION_SALT` | Build settings (BuildKit secret `next_build_action_salt`) | Not a runtime secret: the image stores it. Keep it stable for the instance, because it derives the Server Action ids. A new salt changes every id once, so open pages (check-in desks) show "Failed to find Server Action" and need a reload |
 | `MFA_ENCRYPTION_KEY` | Runtime env, every replica and job | See below. The repository has no re-encryption tool |
 | S3 keys, database credentials, SMTP environment fallback | Runtime env | Update the secrets manager and restart. Rehearse revocation. No secret may equal another (including the passwords inside `DATABASE_URL` and `REDIS_URL`) |
-| Panel SMTP password, Google client secret, alert webhook | Database, encrypted | Re-enter in Super admin, Settings. Takes effect on the next send or sign-in with no restart. Changing the SMTP server, port, TLS setting or username needs the password again, and changing the Google client ID needs its secret |
+| Panel SMTP password, Google client secret, alert webhook and the other instance settings | Database, encrypted | Re-enter in Super admin, Settings. Takes effect on the next send or sign-in with no restart. Changing the SMTP server, port, TLS setting or username needs the password again, and changing the Google client ID needs its secret |
 
 After rotating any environment secret on Kubernetes, restart every pod together (`kubectl rollout restart`), because `envFrom` is read only at pod start. On Docker, recreate the container.
 
 ### MFA_ENCRYPTION_KEY
 
 Per-purpose subkeys of this key encrypt authenticator seeds (`v2.` values, bound to the user id), key the recovery-code hashes and the code-replay claim, and encrypt the panel's SMTP password, Google client secret, alert webhook URL and organisation webhook signing secrets. Seeds stored as `v1.` before the key-derivation change are still read and are not rewritten.
+
+Every AES-GCM cipher uses a 16-byte authentication tag and refuses stored values whose tag or IV has another length (`lib/aesGcm.ts`). Instance settings (SMTP, Google, the alerts URL, the bounce mailbox, wallet, push and Notion keys, and email-provider webhook secrets) are written as `v2.` values with their purpose as associated data (`lib/instanceConfigSecrets.ts`), and venue station PINs as `v3.` values bound to their event (`lib/checkInStation.ts`). Older `v1.` values are still read and are upgraded on the next save or rotation. Push subscriptions, app device tokens and Apple pass push tokens keep the old form, and a `v1.` value holding one of them is refused when read as a setting.
 
 A replica with a different key still starts and passes health checks. It does not crash-loop. But on that replica every use of a value encrypted with the original key fails: outbox delivery, Google sign-in, alerts and TOTP checks, including the super-admin step-up you need to fix settings. Behind a load balancer this looks intermittent.
 
@@ -256,7 +266,7 @@ Detect it, using exactly the environment the app receives:
 node --env-file=/secure/path/yuyu.env scripts/check-instance-secrets.mjs
 ```
 
-On Docker, run it in the migrator image. On Helm, set `migration.checkInstanceSecrets=true`. The script reads both `v1.` and `v2.` seeds, reports which stored values it cannot decrypt, never prints values or user identifiers, and exits non-zero on failure.
+On Docker, run it in the migrator image. On Helm, set `migration.checkInstanceSecrets=true`. The script reads both `v1.` and `v2.` seeds and settings, reports which stored values it cannot decrypt, never prints values or user identifiers, and exits non-zero on failure.
 
 Fix a mismatch by putting the original key back on every replica and job. If the original key is lost:
 
@@ -273,7 +283,7 @@ If an SMTP environment fallback is kept in the secrets store, email can resume w
 - **Web sessions** are rows in the `Session` table (SHA-256 digest only, `lib/webSession.ts`). The cookie counts only while its row exists. Signing out deletes that browser's row. A web session ends after 14 days without a visit and at most 30 days after sign-in. On HTTPS the cookie is `__Host-yuyu.session-token.v2`.
 - **Mobile sessions** end 180 days after sign-in. Refresh tokens rotate, and presenting a replaced one outside the 30-second lost-response window revokes the session.
 - Users can revoke sessions at `/account/security`. Incrementing a user's `sessionVersion` invalidates every web and mobile session for that user. Password change or reset and MFA changes do this automatically.
-- Wrong two-step codes are counted per account: after 5 in a row the next attempt waits 1 minute, doubling up to 15 minutes. A correct code or a completed password reset clears the count.
+- Wrong two-step codes are counted per account: after 5 in a row the next attempt waits 1 minute, doubling up to 15 minutes. Only a correct code clears the count; a completed password reset leaves it as it is.
 
 ## Upgrades and rollback
 
@@ -485,6 +495,29 @@ On a large instance follow the [lock checklist](#locks): end long transactions a
 From the changelog's upgrade note 14: everyone signs in again once; the email confirmation page asks for the password; guests registering without an account see "Check your email." instead of their ticket; new sign-ups queue behind an existing waitlist until the organiser promotes; group bookings over 40 registrations must be split; station search needs a name or a whole email, and the station overrides the waitlist only with **Door station can add walk-ins when full**; removing a member ends their co-organiser roles, and a changed or revoked co-organiser needs a fresh invite; organisation invite links are shown only once; members without a grant see no attendee names on the dashboard home; hackathon entries lock when judging opens; series running-order delays set before this release stop showing, and series schedule items saved earlier may need re-entering; certificates requested by typed email arrive as an emailed link; invite-only feedback needs sign-in or the personal link; replaced images' old URLs stop working; webhook changes and SMTP server changes need a recent sign-in or the saved secret again; webhook receivers that keep answering after more than 5 seconds are turned off after 20 such answers; report downloads are limited to 10 an hour; alert messages now show their details as inline code.
 
 Changes merged after that list: the event-group page is form first and no longer offers **Me and others** for new bookings (earlier bookings keep working); registering children is off until an organiser turns it on, and existing "each person" group questions are asked of children only once **Also ask children** is ticked; phone fields accept any country code; Yuyu is now licensed under AGPL-3.0-only and every page links **Source code**; owners and admins have organisation **Analytics** and a deeper event Analytics tab; and visits to live event pages (and their speaker and session pages) and to published event group pages are counted without cookies, together with how the event and event group registration forms are used, never their answers (on by default; the super-admin can turn both off in Settings → **Count page visits and registration form use**, and the built-in privacy policy, dated 25 December 2026, describes them). Organisation analytics now leave crew out of every number by default, so totals drop by the number of crew tickets; broadcasts sent before the upgrade show "Delivery not tracked"; and the Analytics tab's cancellation and waitlist history starts at the upgrade, with no backfill.
+
+## Deployment and security hardening (no migration)
+
+Upgrade notes for the changes merged into `main` on 2026-12-29 (`docs/PRODUCTION_RELEASE.md`, "Deployment and CI hardening (no migration)" and the rollback notes beside it). None adds a migration. Read them before deploying; the first two change jobs that run unattended.
+
+1. **Database backups.** Without `BACKUP_AGE_RECIPIENT`, `npm run db:backup` still writes the local archive but warns, and with `--s3-bucket` refuses the upload and exits 1 ([Encrypt archives with age](#encrypt-archives-with-age)). Set the recipient (recommended), or pass `--allow-unencrypted` (or `BACKUP_ALLOW_UNENCRYPTED=1`) to keep plaintext archives on purpose. Restore and its safety backup are unchanged.
+2. **S3 server-side encryption.** Uploads ask for `AES256` by default. A store that rejects the header needs `--s3-server-side-encryption none` ([Copy to a backup bucket](#copy-to-a-backup-bucket)).
+3. **Image builds.** Pass `--secret id=next_build_action_salt,env=NEXT_BUILD_ACTION_SALT` instead of `--secret id=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,...`; the build fails without the salt. To keep today's Server Action ids, so open pages and check-in desks need no reload, use the current `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` value as the salt and give the runtime a newly generated key in the same deploy: the server refuses to start while the two are equal. Images built before this change contain the old key; keep them private. The Docker Hub workflow reads the secret `NEXT_BUILD_ACTION_SALT` instead ([CI/CD](/deploy/ci-cd)).
+4. **Insecure test mode.** `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` now stops a production server outside a GitHub Actions runner. Remove both from any deployed environment. Local production browser tests also need `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` ([Testing](/reference/testing)).
+5. **Helm chart 0.3.1.** The migration Job runs with a read-only root filesystem under its own hook ServiceAccount. If pull secrets were attached to the namespace's `default` ServiceAccount, list them in `imagePullSecrets`, or set `migration.serviceAccount.create=false` ([Kubernetes with Helm](/deploy/kubernetes#upgrading-to-chart-0-3-1)).
+6. **Docker and staging.** Add the hardening flags to the production `docker run` ([Docker on a single host](/deploy/docker)), and move staging hosts to the split environment files ([Staging](/deploy/staging#moving-an-existing-staging-host-to-the-split-environment-files)).
+7. **Alerts webhook.** A saved alerts URL on a private address or a port other than 443 and 8443 stops posting until `OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS=1` is set ([The alerts webhook](#the-alerts-webhook)).
+8. **Encrypted settings and rollback.** From this change, saving an instance setting writes a `v2.` value and setting a venue station PIN writes a `v3.` value, which the previous release cannot read. A setting saved after the upgrade stops working on an older image (email, Google sign-in, alerts or that provider fail as for an unreadable key), and a station PIN turned on or rotated after the upgrade cannot be revealed there (the PIN still unlocks the station). During a rolling deploy, avoid saving settings until every old replica is gone. Before an image-only rollback past this change, run:
+
+   ```sql
+   SELECT count(*) FROM "InstanceSetting" s WHERE row_to_json(s)::text LIKE '%"v2.%';
+   SELECT count(*) FROM "EmailProviderWebhook" WHERE "secretEncrypted" LIKE 'v2.%';
+   SELECT count(*) FROM "Event" WHERE "checkInStationPinEncrypted" LIKE 'v3.%';
+   ```
+
+   When any count is not 0, roll forward, or re-enter those settings and rotate those station PINs on the older image afterwards.
+9. **MCP OAuth redirect URIs.** Registrations made before the redirect URI scheme allow-list may hold a URI it now refuses; such an assistant has to register again ([MCP](/api/mcp#redirect-uris)). `docs/PRODUCTION_RELEASE.md` has a query that lists affected registrations by name and date.
+10. **Development servers.** `npm run dev` listens on `127.0.0.1`; use `npm run dev -- -H 0.0.0.0` for LAN testing, and add `*.trycloudflare.com` to `NEXT_DEV_ALLOWED_ORIGINS` for a quick tunnel ([Local setup](/start/local-setup)).
 
 ## Incident basics
 
