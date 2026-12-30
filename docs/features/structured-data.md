@@ -44,7 +44,7 @@ The one idea to keep: **structured data appears exactly where indexing is allowe
 ## Invariants
 
 - **Only where indexing is allowed.** Gate every new JSON-LD block on the same indexability rule as the page's robots tag. Never emit it for a preview.
-- **Only what the page shows.** Never put a ticket, check-in, certificate, pass or other bearer link, an email address, a registration count, or an online event's meeting link (its location field) into structured data. The builders take explicit inputs, so a page cannot pass a whole record by accident.
+- **Only what the page shows.** Never put a ticket, check-in, certificate, pass or other bearer link, an email address, a registration count, or an online event's meeting link (its location field) into structured data. That link is only on a confirmed guest's ticket ([Online meeting links](/features/tickets-and-check-in#online-meeting-links)). The builders take explicit inputs, so a page cannot pass a whole record by accident.
 - **Builders stay pure.** `lib/structuredData.ts` reads nothing; pages load data and decide visibility.
 
 ## Making changes
