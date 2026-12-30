@@ -38,17 +38,18 @@ Each permission has a stable id of the form `<area>.<action>`, a label, a one-se
 | `guests.email` (broadcasts, attendance confirmation, **Send push**) | Yes | Yes | — | Grantable |
 | `followers.email` | Yes | Yes | — | Grantable |
 | `exports.attendees` (guest CSV downloads) | Yes | Yes | — | Grantable |
+| `guests.removeData` (an event's shorter retention period, an event group's **Remove personal details**) | Yes | Yes | — | Never |
 | `analytics.view` | Yes | Yes | — | Grantable |
 | `members.invite` | Yes | Yes | — | Grantable |
 | `members.remove` | Yes | Yes | — | Grantable |
 | `members.roles` (change roles, Settings → Roles) | Yes | — | — | Never |
-| `webhooks.manage` | Yes | Yes | — | Grantable |
+| `webhooks.manage` | Yes | Yes | — | Never |
 | `api.manage` | Yes | — | — | Never |
 | `mcp.manage` | Yes | — | — | Never |
 | `emailTemplates.manage` | Yes | Yes | — | Grantable |
 | `integrations.manage` | Yes | Yes | — | Never |
 
-Not grantable means: owner-only permissions; `events.collaborators`, because its holder could hand themselves any event grant; and `integrations.manage`, because it copies guests' details out of Yuyu. So **no custom role can reach more than an admin**. The full table with every server check that enforces each permission is the "Organisation permission catalogue" section of [PERMISSIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PERMISSIONS.md#organisation-permission-catalogue). `tests/unit/permission-catalogue.test.ts` pins the docs table to the catalogue.
+Not grantable means: owner-only permissions; `events.collaborators`, because its holder could hand themselves any event grant; `guests.removeData`, because removed details can't be restored; `webhooks.manage`, because an endpoint sends registration events to an address its holder chooses; and `integrations.manage`, because it copies guests' details out of Yuyu. The roles editor shows them greyed out. A role saved while `webhooks.manage` was grantable keeps the id in its stored list, where it grants nothing. So **no custom role can reach more than an admin**. The full table with every server check that enforces each permission is the "Organisation permission catalogue" section of [PERMISSIONS.md](https://github.com/twilighty-abhi/yuyu/blob/main/docs/PERMISSIONS.md#organisation-permission-catalogue). `tests/unit/permission-catalogue.test.ts` pins the docs table to the catalogue.
 
 ### Resolving a membership's permissions
 
@@ -93,7 +94,7 @@ export function orgPermissionsFor(membership: OrgPermissionSubject | null | unde
 
 `revokeInvitesForLostPermissions(tx, organisationId, userIds, lost)` runs in the same transaction as a role edit, an archive or a reassignment. Losing `members.invite` deletes the unused organisation invite links those people created; losing `events.collaborators` deletes their unused co-organiser invites. Accepted invites and existing grants are left alone. The count is recorded as `invitesRevoked` in the audit metadata.
 
-The same transaction calls `cleanUpLostPermissions` (`lib/core/memberAccessCleanup.ts`) for the people concerned and the permissions they lost: losing `integrations.manage` disconnects the integration connections they made, losing `webhooks.manage` pauses the webhook endpoints they answer for, and losing `events.collaborators` lists the co-organiser grants they gave for review. A member who keeps the permission through their new role keeps what they set up. See [Permissions](/architecture/permissions#when-a-member-loses-access).
+The same transaction calls `cleanUpLostPermissions` (`lib/core/memberAccessCleanup.ts`) for the people concerned and the permissions they lost: losing `integrations.manage` disconnects the integration connections they made, losing `webhooks.manage` pauses the webhook endpoints they answer for (since no custom role holds it, any edit, archive or reassignment that leaves a member without it counts as losing it, `lostAfterChange`, and delivery also pauses such an endpoint before its next send), and losing `events.collaborators` lists the co-organiser grants they gave for review. A member who keeps the permission through their new role keeps what they set up. See [Permissions](/architecture/permissions#when-a-member-loses-access).
 
 ### Locking
 
@@ -129,7 +130,7 @@ No names or emails go into the metadata.
 
 - **A check names the permission it needs.** There is no role-rank helper (`hasRoleAtLeast`, `isOrgAdmin`, `requireOrgRole` and `guardOrgRole` are gone). Use `hasOrgPermission`, `requireOrgPermission` or `guardOrgPermission`. `tests/unit/permission-catalogue.test.ts` scans `app/`, `components/` and `lib/` and fails on a new direct role comparison that enforces access; the files allowed to compare roles (display labels and target rules) are listed in PERMISSIONS.md.
 - **Load the custom role with the membership.** Use `getMembership` or `CUSTOM_ROLE_GRANT_SELECT`; the type makes a bare membership an error.
-- **No escalation.** Never make an owner-only permission, `events.collaborators` or `integrations.manage` grantable. `orgPermissionsFor` ignores them even if stored.
+- **No escalation.** Never make an owner-only permission, `events.collaborators`, `guests.removeData`, `webhooks.manage` or `integrations.manage` grantable. `orgPermissionsFor` ignores them even if stored.
 - **Custom roles are for members.** The database CHECKs enforce it.
 - **Never rename a catalogue id.** Stored roles refer to it; a renamed id would silently grant nothing.
 - **Access changes and the invites they end commit together.**

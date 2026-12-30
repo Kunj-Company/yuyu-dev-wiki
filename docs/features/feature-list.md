@@ -103,7 +103,7 @@ Read more: [Registration and RSVP](/features/registration-and-rsvp).
 - **Separate check-in for each day** of an event that runs on 2 to 31 days, with its own counts, undo and history per day.
 - **Fast scan mode**: each scan checks in straight away, with a large colour-coded result, sound and vibration, a live count and **Undo last scan**.
 - Offline-capable door desk that keeps a roster in the browser (hashes, not ticket tokens) and syncs later.
-- PIN-locked door stations for volunteers who do not have a Yuyu account. They work at any time from setup until 7 days after the event ends, lock after repeated wrong PINs, and never show ticket links or full email addresses.
+- PIN-locked door stations for volunteers who do not have a Yuyu account. They work at any time from setup until 7 days after the event ends, lock out new devices after repeated wrong PINs (devices that opened the station before and signed-in check-in staff keep their own allowance), undo only check-ins a station made in the last 10 minutes, and never show ticket links or full email addresses.
 - Custom check-in lists beyond venue entry, such as swag, meals or workshops.
 - **Session check-in**: a check-in list for each programme session, kept in step with the programme, a room mode that picks the session running now, door-station and app access, and session attendance in Analytics. Read more: [Session check-in](/features/session-check-in).
 - **On-the-spot registration** for one-off events as well as grouped ones: walk-in entry modes, places held for the door, **Ask at the door** questions, **Add walk-in** at the desk, the door station and the app, and a door registration QR. Read more: [On-the-spot registration](/features/walk-ins).

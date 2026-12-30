@@ -14,7 +14,7 @@ After an event, organisers collect feedback, optionally issue participation cert
 | `app/actions/feedback-form.ts` | Settings, fields, templates, `loadFeedbackResponsesPage` |
 | `lib/eventDashboard/feedbackResponses.ts` | Paged responses (`FEEDBACK_RESPONSES_PAGE_SIZE` = 25) |
 | `app/api/feedback/route.ts` | Public `POST /api/feedback` |
-| `app/api/feedback/certificate/claim/route.ts`, `app/[orgSlug]/[eventSlug]/feedback/certificate/page.tsx` | Claim a certificate from the emailed link |
+| `app/api/feedback/certificate/claim/route.ts`, `app/[orgSlug]/[eventSlug]/feedback/certificate/page.tsx` | Claim a certificate from the emailed link. The route reads its JSON body through `readBoundedJson` (`lib/boundedBody.ts`) with a 2 KiB cap, like the other public JSON routes, and answers an oversized body with the same 400 as an invalid one |
 | `lib/certificateTemplate.ts` | Template schema (layers, merge tags, fonts), legacy upgrade |
 | `lib/certificateAssets.ts` | `certificateImagesAreOwned` |
 | `lib/renderCertificate.ts` | `renderCustomCertificate`, `defaultCertificateSvg`, `certificateMergeValues` |
