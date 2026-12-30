@@ -62,7 +62,7 @@ A programme track is the room, stage or stream, so room mode works on a track. A
 
 - the same station proof, published-event and 7-day auto-off rules, generic `401`, same-origin JSON guard and per-device `checkinStation` limit as `/api/check-in/station` ([PIN-locked door stations](/features/tickets-and-check-in#pin-locked-door-stations));
 - `checkIn` with a `listId` or `trackId` and a scanned or typed ticket or pass code only, never an RSVP id, so the station cannot add people it found by name;
-- `undo` with a `listId` and `rsvpId`, only on a list the station may use;
+- `undo` with a `listId` and `rsvpId`, only on a list the station may use, and only for a list or room check-in a door station made in the last 10 minutes (one conditional delete in `commitUndoListCheckIn` with `stationSince`; otherwise 409 with "The door station can only undo check-ins it made in the last 10 minutes. Ask an organiser to undo this one at the check-in desk.").;
 - the waitlist override only with the station's override switch;
 - answers with the list, the guest's name, the time and the session title; no email, ticket token or answers. Station check-ins have no actor.
 

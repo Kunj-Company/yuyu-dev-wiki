@@ -70,6 +70,8 @@ Events with at least one shift get a **Crew shifts** tab (`…/check-in?mode=shi
 
 Guest tickets and other events' tickets are refused without naming anyone. Shift mode never changes entry check-in, and entry check-in never changes shifts. Desk scans use the per-operator `checkinUser` limit. Check-in and check-out are conditional updates, so a repeated scan keeps the first time.
 
+The desk works only on a shift happening now (`deskMayChangeShiftAttendance` in `lib/crewShifts.ts`, checked in `setShiftAttendance` with `surface: "desk"`): check in from an hour before the start until the end, check out while the shift runs or within four hours after it, and **Undo** a check-in for 10 minutes after it (`SHIFT_DESK_UNDO_MS`), before a check-out. The desk's undo takes back only the check-in it read. Anything else, including undoing a check-out or an older check-in, answers "The check-in desk can only check crew in or out of a shift happening now. Ask a volunteer coordinator to change it from the Shifts board." and is done on the Shifts board.
+
 ### Emails
 
 Both are sent only because an organiser asked:
@@ -86,7 +88,7 @@ The `crewShiftEmail` limit (20 an hour per organiser and address) covers both. P
 | Action | Who |
 | --- | --- |
 | Guests → Shifts: everything on the board, the sign-up switch, **Send shift schedule**, the hours CSV | Organisation `events.manage`, or `MANAGE_VOLUNTEERS` on the event (`canManageVolunteers`) |
-| Desk → Crew shifts | `CHECK_IN` on the event (or `events.manage` / `guests.manage`) |
+| Desk → Crew shifts (shifts happening now; undo within 10 minutes) | `CHECK_IN` on the event (or `events.manage` / `guests.manage`) |
 | My shifts: sign up, withdraw | The crew ticket's holder |
 
 Grants are exact: `MANAGE_REGISTRATIONS` does not manage shifts, and `MANAGE_VOLUNTEERS` does not add, edit or remove crew members (that stays in Guests → Crew with `MANAGE_REGISTRATIONS`, because it issues tickets). A coordinator with only `MANAGE_VOLUNTEERS` sees crew names, emails and crew roles, and food preferences only as grouped counts. `MANAGE_VOLUNTEERS` is refused on a series and is web-only: the mobile API leaves it out of `GET /me` collaborations.

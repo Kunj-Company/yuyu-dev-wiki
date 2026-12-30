@@ -140,7 +140,7 @@ scripts/dev-server.sh down     # stop everything, data is kept
 
 Also available: `tunnel`, `tunnel --new`, `totp`, `build` and `reset` (which deletes the database, and asks first). Requirements are Docker Desktop or OrbStack, `cloudflared`, and about 4 GB of free memory for the first build. The server image is built from `../yuyu` (override with `YUYU_REPO`) with Yuyu's own `Dockerfile`, as it is on disk, including uncommitted changes. The database is named `yuyu_e2e_ios`, and the seed refuses any database whose name lacks `yuyu_e2e`. `NEXT_PUBLIC_BASE_URL` is inlined at build time, so the stack handles the changing tunnel URL itself (see `docs/LOCAL_SERVER.md`). The seeded accounts all use the password `Demo-pass-2026`: `organiser@example.com`, `attendee@example.com`, `mfa@example.com`, `volunteer@example.com` and `unverified@example.com`. Outbound mail goes to Mailpit at `http://127.0.0.1:8325`, and Yuyu's outbox worker delivers it within about a minute.
 
-The compose file mirrors Yuyu's `compose.staging.yml` and sets `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` to allow non-TLS services on its private network. Never reuse it for real data.
+The compose file mirrors Yuyu's `compose.staging.yml` and sets `CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1` to allow non-TLS services on its private network. A current Yuyu production build accepts that mode only on a GitHub Actions runner, so the stack must also set `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` or the server refuses to start. Never reuse it for real data.
 
 ### Contract
 

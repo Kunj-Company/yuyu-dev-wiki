@@ -26,7 +26,7 @@ flowchart LR
 | MCP server | An AI assistant (Claude, ChatGPT, editor agents) | An API client with `mcp:use`, or a member through OAuth (read-only) | The assistant calls tools | `docs/MCP.md`. Tools wrap the machine API; the owner switches MCP on and picks tool groups | [MCP server](/api/mcp) |
 | Google Sheets and Notion sync | Yuyu | An outside account an owner or admin connects | Yuyu pushes a copy | `docs/INTEGRATIONS.md`. One spreadsheet or database per synced event | [Integrations](/features/integrations) |
 | Mobile API | An app used by a person | An ordinary Yuyu user, with access tokens and rotating refresh tokens | You pull and act as that user | OpenAPI 3.1 file plus JSON fixtures, checked by a contract test | [Mobile API](/api/mobile-api) |
-| Webhooks | Yuyu | A per-endpoint signing secret, configured by an organisation owner, admin or a custom role with **Manage webhooks** | Yuyu pushes | `docs/WEBHOOKS.md`. Seven event types plus `ping` | [Webhooks](/api/webhooks) |
+| Webhooks | Yuyu | A per-endpoint signing secret, configured by an organisation owner or admin | Yuyu pushes | `docs/WEBHOOKS.md`. Seven event types plus `ping` | [Webhooks](/api/webhooks) |
 | Embed | A browser on another site | None. It is the public event page | You frame it | `/embed/:orgSlug/:eventSlug`, framable only by `ALLOWED_EMBED_ORIGINS` | [Embed](#embed) |
 | Fork | You | Your own deployment | You change the code | The repository | [Fork and customise](/build/fork-and-customise) |
 

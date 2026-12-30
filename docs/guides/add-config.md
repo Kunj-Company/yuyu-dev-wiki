@@ -14,7 +14,7 @@ Choose the instance setting when an operator should be able to change the value 
 - Read [Configuration](/reference/configuration) and `docs/CONFIGURATION.md`.
 - Never read, print or commit real `.env` values. Use `.env.example` for names and redacted examples (`AGENTS.md`).
 - `NEXT_PUBLIC_*` variables are **build-visible**: changing them needs a rebuild (the `Dockerfile` passes `NEXT_PUBLIC_BASE_URL` as a build `ARG`). Don't add a build-visible flag for something an operator should toggle. `AGENTS.md` specifically forbids reintroducing one for Google SSO.
-- Some values are read both at build time and at runtime. `ALLOWED_ACTION_ORIGINS` is frozen into Next's Server Actions setting by `next build` and also checked by `proxy.ts` on every page `POST`, so a host missing from either is refused. `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` reaches `docker build` as a BuildKit secret (`--secret id=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,...`), never as `--build-arg`, because build arguments are stored in the image history.
+- Some values are read both at build time and at runtime. `ALLOWED_ACTION_ORIGINS` is frozen into Next's Server Actions setting by `next build` and also checked by `proxy.ts` on every page `POST`, so a host missing from either is refused. Secrets never reach `docker build` as `--build-arg`, because build arguments are stored in the image history. The runtime `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` does not reach the build at all: the build gets a separate, stable `NEXT_BUILD_ACTION_SALT` as the BuildKit secret `next_build_action_salt`, which Next.js stores in the image, and `lib/env.ts` refuses to start when the runtime key equals it. Anything a build stores ends up in the image, so a real secret belongs in the runtime environment only.
 
 ## Environment variable: steps
 
@@ -29,6 +29,12 @@ OUTBOX_RETENTION_DAYS="30"
 # private/loopback receivers. Ignored by a production server (except the CI
 # production-build test mode) and refused by `npm run production:check`.
 # WEBHOOKS_ALLOW_PRIVATE_TARGETS="1"
+# The operational alerts webhook (Super admin -> Settings) follows the same
+# public-host rules. Set this only when the alert chat server (for example a
+# self-hosted Mattermost) is on your own private network; it is honoured in
+# production and affects only the alerts webhook, never organisation webhooks.
+# Link-local addresses (cloud metadata) and, in production, loopback stay refused.
+# OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS="1"
 ```
 
 Never put a working secret value in `.env.example` or any other shipped file: `AUTH_SECRET` is blank in the template on purpose. `PUBLISHED_SECRET_VALUES` in `scripts/production-secret-rules.mjs` lists every value the repository ships or has shipped for one of the five application secrets, and `tests/unit/production-check-script.test.ts` scans the templates, workflows, Compose files and chart and fails when a literal value is missing from that list.
@@ -44,6 +50,8 @@ export const envSchema = z.object({
   // ...
   // Development/test only; ignored by a production server outside CI test mode (lib/webhooks/urlSafety.ts).
   WEBHOOKS_ALLOW_PRIVATE_TARGETS: z.enum(["0", "1"]).optional(),
+  // The operator's own alert chat server on a private address (lib/opsWebhookTransport.ts); honoured in production.
+  OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS: z.enum(["0", "1"]).optional(),
   // ...
   OUTBOX_RETENTION_DAYS: z.coerce.number().int().positive().max(365).optional(),
 });
@@ -68,7 +76,7 @@ Rules that both places share live in standalone `.mjs` modules that `lib/env.ts`
 | --- | --- |
 | `scripts/production-secret-rules.mjs` | The five application secrets (`APPLICATION_SECRET_NAMES`: `AUTH_SECRET`, `CRON_SECRET`, `HEALTHCHECK_SECRET`, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, `MFA_ENCRYPTION_KEY`): no published value, no placeholder wording, no predictable value, no value shared by two secrets. Messages name the variable, never the value |
 | `scripts/database-tls-rules.mjs` | A remote `DATABASE_URL` needs `sslmode=require&sslaccept=strict` (Prisma's spelling), refuses `verify-ca`/`verify-full` and repeated TLS or `host` parameters; `DATABASE_TLS_ALLOW_UNVERIFIED=1` is a warned opt-out |
-| `scripts/transport-relaxations.mjs` | The two ways to skip transport checks: insecure test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, which `production:check` refuses unless run with `--allow-insecure-test-mode`) and `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` (plaintext only to loopback or single-label service hosts) |
+| `scripts/transport-relaxations.mjs` | The two ways to skip transport checks: insecure test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`, accepted only on a GitHub Actions runner or with `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1`, and which `production:check` refuses unless run with `--allow-insecure-test-mode`; `proxy.ts`, `lib/rateLimit.ts` and `lib/webhooks/urlSafety.ts` use its `insecureTestModeEnabled` helper rather than their own copies) and `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` (plaintext only to loopback or single-label service hosts) |
 
 A new application secret belongs in `APPLICATION_SECRET_NAMES`. A new URL for an external service should follow the existing transport rule: TLS in production, relaxed only by these two switches.
 

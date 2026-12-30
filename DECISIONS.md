@@ -2,6 +2,17 @@
 
 Decisions made while building and maintaining the Yuyu developer wiki, newest first. Each entry says what was decided and why, so the reasoning is not lost.
 
+## 2026-12-30
+
+### Document the hardening round merged into Yuyu on 2026-12-29 and 2026-12-30 (Yuyu PRs #244 to #251)
+
+- **Decision:** one wiki pull request covers the eight changes, because they share pages (the security checklist, operations, configuration, permissions, personal data and the check-in pages). #252 changed tests only and needs no page.
+- **No release digest entry.** Yuyu's `CHANGELOG.md` has no entry for these changes yet (each pull request leaves it for a combined entry), so "Yuyu releases" is unchanged; the digest gets them when that entry lands.
+- **Pages describe behaviour and operator steps only.** The security checklist marks the new items *(hardening, December 2026)* and says what each rule is and which files and tests hold it, not what it replaced.
+- **Upgrade steps live in one place**, a new "Deployment and security hardening (no migration)" section on [Operations](/deploy/operations), which the Docker, Kubernetes and staging pages link to. The `v2.`/`v3.` rollback queries there were checked against `prisma/schema.prisma`.
+- **Numbers come from the code**, for example `checkinStationPinIpFailures` at 10 an hour (`lib/rateLimit.ts`).
+- **Stale statements corrected while here:** a password reset no longer clears the MFA wrong-code count; broadcasts need `guests.email`, not owner or admin; custom roles never hold **Manage webhooks**; and the iOS repository's dev-server stack needs `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` with a current Yuyu build (noted on [Mobile apps](/build/mobile-apps); the change itself belongs in that repository).
+
 ## 2026-12-28
 
 ### Document the changes merged into Yuyu on 2026-12-28 (Yuyu PRs #234 to #240)

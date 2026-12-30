@@ -58,7 +58,7 @@ sequenceDiagram
 ```
 
 - **Check in for a day.** Two devices scanning the same person on the same day queue on the row lock: exactly one gets "Checked in", the other "Already checked in" with that day's time. Day 1 and Day 2 are independent.
-- **Undo a day.** Lock the registration, delete that day's row, recalculate `RSVP.checkedInAt` from the days left, and write a `CheckInEvent` undo with the day. Undoing Day 2 never touches Day 1.
+- **Undo a day.** Lock the registration, delete that day's row, recalculate `RSVP.checkedInAt` from the days left, and write a `CheckInEvent` undo with the day. Undoing Day 2 never touches Day 1. The PIN door station may undo a day's check-in only when a door station made it in the last 10 minutes, checked under the same row lock ([PIN-locked door stations](/features/tickets-and-check-in#pin-locked-door-stations)).
 - **Settings re-checked in the commit.** The day is resolved before the transaction, so both commits first read the per-day setting, dates, time zone and day start `FOR KEY SHARE`. Turning the setting on or off and editing the event take the `Event` row `FOR UPDATE` (every writer of these columns does so explicitly), so a racing scan either commits first or returns `settings-changed`: "Check-in settings changed. Try again." on the desk and station, 409 `CONFLICT` on the mobile API, and a failed offline sync item that stays queued.
 - **Side effects after commit only.** The live ticket update and `checkin.created` / `checkin.undone` (with `day`, date and number, fixed at commit time from the locked event) are published only for a real change.
 
@@ -77,7 +77,7 @@ sequenceDiagram
 | --- | --- |
 | Check-in desk | **Checking in for** with an **Event day** picker (`?day=` in the URL). It defaults to today; each device remembers its last choice only until the operating day changes, and a warning stays up while the desk is on another day. Results name the day, counts show the day plus **Any day**, Recent and Undo are per day |
 | PIN door station | Never accepts a day from the browser (400); always today's operating day, so a public device can't back-date or pre-date entry |
-| Offline desk | The roster carries the event's days, its own day and each person's check-in per day; each row's `checkedInAt` is that day's, so an older app only blocks same-day repeats. A queued item keeps the day the desk was on; items are de-duplicated per person and day. A roster saved before the event's check-in mode changed asks to be downloaded again |
+| Offline desk | The roster carries the event's days, its own day and each person's check-in per day; each row's `checkedInAt` is that day's, so an older app only blocks same-day repeats. A queued item keeps the day the desk was on; items are de-duplicated per person and day. An item scanned before the latest undo of that person on that day is not applied (see [Offline mode](/features/tickets-and-check-in#offline-mode)). A roster saved before the event's check-in mode changed asks to be downloaded again |
 | Check-in lists | **Create one for each day** makes "Lunch · Day 1", "Lunch · Day 2"; **Only after entry check-in** means entry on the list's day, or today for a list without a day |
 | Mobile API | Contract 1.1.0: optional `day` in check-in, preview, undo, lookup and sync; the day in results; per-day stats; the event's days; guests' per-day check-ins (see [Mobile API](/api/mobile-api)) |
 | Live ticket | `/status` and `/events` report today's check-in and add `day` and `days`; other events return exactly what they did |
