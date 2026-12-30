@@ -516,7 +516,7 @@ Upgrade notes for the changes merged into `main` on 2026-12-29 (`docs/PRODUCTION
    ```
 
    When any count is not 0, roll forward, or re-enter those settings and rotate those station PINs on the older image afterwards.
-9. **MCP OAuth redirect URIs.** Registrations made before the redirect URI scheme allow-list may hold a URI it now refuses; such an assistant has to register again ([MCP](/api/mcp#redirect-uris)). `docs/PRODUCTION_RELEASE.md` has a query that lists affected registrations by name and date.
+9. **MCP OAuth redirect URIs.** Registrations made before the redirect URI scheme allow-list may hold a URI it now refuses; such an assistant has to register again ([MCP](/api/mcp#registration-and-redirect-uris)). `docs/PRODUCTION_RELEASE.md` has a query that lists affected registrations by name and date.
 10. **Development servers.** `npm run dev` listens on `127.0.0.1`; use `npm run dev -- -H 0.0.0.0` for LAN testing, and add `*.trycloudflare.com` to `NEXT_DEV_ALLOWED_ORIGINS` for a quick tunnel ([Local setup](/start/local-setup)).
 
 ## Incident basics
