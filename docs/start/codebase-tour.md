@@ -43,7 +43,7 @@ yuyu/
 | `app/embed/` | Framable public event card and RSVP |
 | `app/help/` | Help centre routes rendering `content/help/` |
 | `app/discover/`, `search/`, `about/`, `features/`, `privacy/`, `terms/` | Public marketing and discovery pages |
-| `app/.well-known/` | `assetlinks.json` and `apple-app-site-association` for mobile app links |
+| `app/.well-known/` | `assetlinks.json` and `apple-app-site-association` for mobile app links, and `security.txt` (RFC 9116 contact, `SECURITY_CONTACT`) |
 | `app/actions/` | Server Action modules, one per product area |
 | `app/api/` | Route handlers (below) |
 

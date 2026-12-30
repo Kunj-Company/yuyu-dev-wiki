@@ -290,7 +290,7 @@ Read more: [Mobile API](/api/mobile-api) and [Mobile apps](/build/mobile-apps).
 
 ## Self-hosting and operations
 
-- A standalone multi-stage Docker build on a pinned base image, and a Helm chart (0.3.0) with a read-only root filesystem and a NetworkPolicy by default.
+- A standalone multi-stage Docker build on a pinned base image, and a Helm chart (0.3.1) with a read-only root filesystem, a NetworkPolicy by default, and a read-only migration Job under its own ServiceAccount.
 - Database backup and restore scripts, with optional age encryption and copy to a private backup bucket.
 - Separate migration step before rolling out a new image.
 - Readiness and health endpoints. The build commit is shown only to operators.
