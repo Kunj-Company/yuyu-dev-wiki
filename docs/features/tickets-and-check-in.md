@@ -24,7 +24,8 @@ Every RSVP carries two separate opaque values: the ticket token (`checkInToken`)
 | `lib/core/sessionCheckIn.ts`, `lib/sessionCheckIn.ts`, `app/api/check-in/station/lists/route.ts` | Session lists, room mode and lists at the door station (see [Session check-in](/features/session-check-in)) |
 | `lib/idCardPrint.ts` | Badge layout maths, paper presets, templates, merge fields |
 | `lib/eventDashboard/doorOps.ts`, `app/api/events/[eventId]/analytics/live/route.ts` | Door analytics read from check-in history: **How the door ran** and the **Live now** card's route (see [Analytics](/features/analytics#event-analytics-tab)) |
-| `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page). It also offers **Add to calendar** (`/api/ticket/:token/calendar`), **My agenda**, **Share that you're going** (`/api/ticket/:token/share-card`) and shows a **Speaker** chip on a speaker ticket; see [Calendar feeds](/features/calendar-feeds), [Personal agenda](/features/personal-agenda), [Share kits](/features/share-kits) and [Speaker portal](/features/speaker-portal#speaker-tickets) |
+| `app/ticket/[token]/page.tsx` | Attendee ticket page (redirects a pass registration to its pass page). It also offers **Add to calendar** (`/api/ticket/:token/calendar`), **My agenda**, **Share that you're going** (`/api/ticket/:token/share-card`) shows a **Speaker** chip on a speaker ticket, and gives a confirmed guest of an online event **Join online event** (see [Online meeting links](#online-meeting-links)); see [Calendar feeds](/features/calendar-feeds), [Personal agenda](/features/personal-agenda), [Share kits](/features/share-kits) and [Speaker portal](/features/speaker-portal#speaker-tickets) |
+| `lib/onlineJoinLink.ts` | `onlineMeetingUrl`, `ticketJoinUrl` (who gets **Join online event**) and `withoutMeetingLink` (blanks an online event's stored location for public answers) |
 | `app/[orgSlug]/[eventSlug]/check-in/page.tsx` | Public PIN-locked station page |
 | `components/checkin/*` | Desk UI (`EventCheckInClient`, `CheckInQrScanner`, `CheckInListDesk`, `IdCardPrintDialog`, ...) |
 
@@ -172,6 +173,15 @@ The roster also says whether the event is grouped (`isGrouped`) and takes walk-i
 - **Lists and rooms.** `POST /api/check-in/station/lists` checks guests into the organisers' lists an admin opened at the station and, with **Door station can check in to sessions**, into the session running in a room. It takes only a scanned or typed code, never an RSVP id, under the same proof, rules, limit and undo window ([Session check-in](/features/session-check-in#door-station)).
 - **Request hygiene.** The route checks same-origin and `application/json` first (`refuseCrossSiteJsonMutation`, 403 or 415) and reads at most 16 KiB of body (`readBoundedJson`, 413 beyond).
 
+### Online meeting links
+
+For an online event, `Event.location` holds the meeting link, which organisers may expect only their guests to get. It appears in one place: the guest's own ticket page, which is a private bearer link served with `referrer: no-referrer`.
+
+- `ticketJoinUrl` returns the link only for a `CONFIRMED` registration of an online event that is not cancelled and has not ended, and only when the location passes `safeHttpUrl` (http or https). The ticket page then shows a primary **Join online event** button (`target="_blank"`, `rel="noopener noreferrer"`, an sr-only "(opens in a new tab)") and makes **Add to calendar** secondary.
+- Waitlisted and pending registrations see "Online event" and are told the link comes with confirmation. Declined registrations see "Online event" only. An older online event whose location is plain text shows that text to confirmed guests only.
+- The public event page says "Online event" and, when there is a meeting link, "The joining link is on your ticket". `EventWebsiteShell` is a server component and passes no location to a client component.
+- The other public surfaces say "Online" or send an empty location. Structured data, public calendar links and feeds, and the group page use `publicEventLocation`. The organisation page's event list (a client component), `GET /api/search` and the anonymous mobile reads use `withoutMeetingLink`.
+
 ### Custom check-in lists
 
 Lists such as "Swag" or "Lunch – Day 1" use separate models: `CheckInList`, `CheckInListRecord` (unique per list and RSVP) and `CheckInListEvent` history. `commitListCheckIn` locks the RSVP row `FOR UPDATE`, share-locks the list `FOR SHARE` (so it cannot be archived mid-scan), applies `gateListCheckIn` (the entry gate plus an optional `requiresEntryCheckIn`) and writes record and history. It **never** touches `RSVP.checkedInAt`, `CheckInEvent` or the realtime channel. Pass QR codes resolve through `resolvePassScanCode` here too. On a per-day event a list can be tied to one day (`CheckInList.eventDay`), and "Only after entry check-in" then means entry on that day. Setting up lists needs `EDIT_DETAILS`; scanning into them needs `CHECK_IN` (`lib/core/checkinLists.ts`).
@@ -209,6 +219,7 @@ Staff names (never emails) appear only to organisation owners and admins. Walk-i
 - **An undo outlasts an older offline scan.** Offline sync never applies a queued check-in scanned before the latest undo of the same registration and day.
 - **Fast scan never overrides.** No waitlist or capacity override without the confirm step.
 - **Lists are independent of entry.** List check-ins never change entry state, and entry check-in never writes list records.
+- **The meeting link stays on the ticket.** Never send an online event's `location` to a public page's client component, a public API answer or a feed: use `publicEventLocation` or `withoutMeetingLink`. Only `ticketJoinUrl` decides who sees the link. Covered by `tests/unit/online-join-link.test.ts`, `search-route.test.ts` and `mobile-public-online-location.test.ts`.
 - **Shared singletons on `globalThis`.** The in-process emitter must be shared between the Server Action and route-handler bundles, so it lives under a `Symbol.for` key.
 
 ## Making changes

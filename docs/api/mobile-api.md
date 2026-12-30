@@ -176,6 +176,8 @@ Paths are relative to `/api/mobile/v1`. `…` stands for `/orgs/:orgSlug/events/
 | `GET` | `/public/events/:orgSlug/:eventSlug/feedback` | Optional | Open feedback form definition. Follows the event page's audience rule, so an invite-only event needs the invited user's bearer, and anything the caller may not see is `NOT_FOUND` |
 | `POST` | `/rsvp` | Optional | Register (same service and limits as `POST /api/rsvp`). Always solo on team events. A guest (no bearer) always gets `rsvpId: ""` and `ticketToken: null`: see [Guest registrations](#guest-registrations). A signed-in result carries `scanCode` beside `ticketToken` when confirmed (1.12.0) |
 
+In `/public/discover`, `/public/search` and `/public/events/...`, an online event's `location` is `""` (`withoutMeetingLink` in `lib/mobile/publicEvents.ts`). Its stored location is the meeting link, which only a confirmed guest gets, on the ticket page ([Online meeting links](/features/tickets-and-check-in#online-meeting-links)). Show "Online event" for it. `/me/registrations` gives it only for a `CONFIRMED` registration (`""` for an online event otherwise, `locationForRegistration` in `lib/onlineJoinLink.ts`), as does a group pass page; the organiser routes keep the stored value.
+
 ### Organiser
 
 | Method | Path | Permission | Purpose |

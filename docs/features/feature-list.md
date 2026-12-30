@@ -99,6 +99,7 @@ Read more: [Registration and RSVP](/features/registration-and-rsvp).
 
 - QR tickets that the attendee can view, print or download. The QR holds a separate check-in code, not the ticket link, so a photographed or printed QR only lets door staff check its holder in.
 - A live ticket that tears off its QR stub on the attendee's phone the moment they are checked in.
+- **Join online event** on a confirmed guest's ticket for an online event. The meeting link is never shown on the public event page or in public listings.
 - Check-in by scanning, typing a code or searching, with undo.
 - **Separate check-in for each day** of an event that runs on 2 to 31 days, with its own counts, undo and history per day.
 - **Fast scan mode**: each scan checks in straight away, with a large colour-coded result, sound and vibration, a live count and **Undo last scan**.
