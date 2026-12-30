@@ -192,6 +192,8 @@ From `app/[orgSlug]/[eventSlug]/schedule/page.tsx`. `EventWebsiteShell`, `EventM
 
 What the accent drives: the event title (display type), the Register button, the date-block header, the progress fill, the active section-nav underline, accent chips and speaker initials. `.yy-cover-placeholder` draws the cover when none is uploaded: solid accent with a soft dot grid, never a broken image.
 
+Covers are 16:7 on the event page, on the event-group page banner and on the organisation page's event rows (`PublicEventRow` in `components/events/PublicEventCard.tsx`, full width on phones and 240px wide from the `sm` breakpoint). Event cards (`PublicEventCard`) keep a fixed 150px cover band that crops to fit. The event page banner, the organisation page rows and the group banner show the whole cover with `WholeCoverImage` (`components/media/WholeCoverImage.tsx`): a cover of another shape is never cropped, and the space it leaves in the frame is filled with a blurred copy of the same image. The caller sizes and rounds the frame, for example `aspect-[16/7] w-full rounded-xl`.
+
 Rules:
 
 - Never put the raw accent on text. Use `text-accent-text`.
