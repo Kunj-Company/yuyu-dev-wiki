@@ -36,8 +36,8 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 ### The app doesn't load properly on a phone or LAN address
 
 - **Symptom:** the page half-loads on a LAN IP, or sign-in redirects to `localhost`.
-- **Cause:** Next.js blocks dev assets for unknown hosts. `next.config.ts` allows only `127.0.0.1`, `*.trycloudflare.com` and hosts in `NEXT_DEV_ALLOWED_ORIGINS`. A fixed `AUTH_URL` also pins Auth.js to that host.
-- **Fix:** add the LAN host to `NEXT_DEV_ALLOWED_ORIGINS`, and leave `AUTH_URL` and `NEXTAUTH_URL` unset for LAN or phone testing so Auth.js derives the host from the request (`.env.example`).
+- **Cause:** `npm run dev` listens on `127.0.0.1` only, and Next.js blocks dev assets for unknown hosts: `next.config.ts` allows only `127.0.0.1` and hosts in `NEXT_DEV_ALLOWED_ORIGINS`. A fixed `AUTH_URL` also pins Auth.js to that host.
+- **Fix:** start the server with `npm run dev -- -H 0.0.0.0`, add the LAN host to `NEXT_DEV_ALLOWED_ORIGINS` (or `*.trycloudflare.com` while using a Cloudflare quick tunnel, only for that session), and leave `AUTH_URL` and `NEXTAUTH_URL` unset for LAN or phone testing so Auth.js derives the host from the request (`.env.example`).
 
 ### Sent emails have no images or links
 
@@ -94,6 +94,7 @@ Known problems collected from the repo handbook, `AGENTS.md` and the code. Each 
 | The Quality gate fails at `prisma migrate diff ... --exit-code` | The migrated database doesn't match `schema.prisma` (drift) | Create a migration for the schema change with `npm run db:migrate`. Don't hand-edit the schema without one |
 | `npm run production:check` fails locally | It reads only the process environment and requires production values | Expected. Run it with the production environment exported |
 | `CI=true with ALLOW_INSECURE_PRODUCTION_TESTS=1 is the insecure test mode ...` from `production:check` | The CI test mode is refused without its flag | In a test run, use `npm run production:check -- --allow-insecure-test-mode`, as the Quality gate does. On a deployment, remove both variables |
+| `... is refused outside a GitHub Actions runner` from the server or `production:check` | The CI test mode is set outside a GitHub Actions runner | For a local production browser-test run, also set `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` for that command only. On a deployment, remove both variables (staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1`) |
 | `<name>: sorts before <newest>, the newest migration on the base branch. Rename it with a later timestamp.` in `CI` | `scripts/check-migration-order.mjs`: `prisma migrate dev` named the migration with today's time, which sorts before migrations dated in the future | Rename the directory with a timestamp after the newest existing migration. Never rename or remove a migration that is already on `main` |
 | A suite fails once, then passes | Timing under load, or another run sharing the database (see [Testing](/reference/testing#flaky-tests)) | Re-run it alone. A failure that repeats is real |
 | A guard test such as `ci-workflow-hardening`, `container-image-hardening`, `helm-chart-hardening` or `reserved-slugs` fails | Your change broke a structural rule: an unpinned action, a base image without a digest, chart hardening removed, a new top-level route not reserved | Fix the change. Don't loosen the test |
@@ -126,7 +127,7 @@ With `sslcert`, also check the file is mounted at the path in the URL (with Helm
 
 A `TRUSTED_PROXY_HOPS` value outside 1 to 10 is refused by both: at startup as the line `TRUSTED_PROXY_HOPS: must be a whole number from 1 to 10`, and by `production:check` as `TRUSTED_PROXY_HOPS must be a whole number from 1 to 10 ...`. `production:check` also has checks of its own: `GOOGLE_MOBILE_CLIENT_IDS must be a comma-separated list of Google OAuth client ids ending in .apps.googleusercontent.com.`, and the refusal of the CI test mode.
 
-The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for the automated tests only. A server started with it logs an error at every start and shows "Insecure test mode ON" under Super admin → Monitoring. Single-host staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` instead ([Staging](/deploy/staging)).
+The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for the automated tests only. Outside a GitHub Actions runner a production server refuses to start with it, naming the variables, unless `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` is also set; such a server logs an error at every start and shows "Insecure test mode ON" under Super admin → Monitoring. Single-host staging uses `ALLOW_PLAINTEXT_LOCAL_SERVICES=1` instead ([Staging](/deploy/staging)).
 
 ### Everyone is throttled together, or sign-in fails for many people at once
 
@@ -155,8 +156,8 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 ### Server Action forms fail after a deploy
 
 - **Symptom:** submitting a form that was open before a deploy fails, or Server Actions fail on some replicas only.
-- **Cause:** `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` differs between the build and the runtime, or between replicas, or was rotated. Rotating it invalidates outstanding Server Action forms.
-- **Fix:** use one stable base64 key (16, 24 or 32 bytes) for the build (passed as a BuildKit secret) and every replica. Rotate only deliberately.
+- **Cause:** the runtime `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` differs between replicas or was rotated, which invalidates outstanding Server Action forms; or the image was built with a different `NEXT_BUILD_ACTION_SALT`, which changes every Server Action id, so pages opened before the deploy get "Failed to find Server Action".
+- **Fix:** give every replica the same stable runtime key (base64, 16, 24 or 32 bytes) and rotate it only deliberately. Keep the build-only salt stable for the instance and pass it to every image build as the BuildKit secret `next_build_action_salt`. After a salt change, reload open pages once.
 
 ### Form posts get 403 behind a CDN or on another hostname
 
@@ -309,6 +310,12 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 - **Cause:** Zod 4 probes `new Function("")` to decide whether to compile its validators, and the strict CSP (no `unsafe-eval`) reports the probe even though Zod catches it.
 - **Fix:** none needed on current `main`: `@/lib/zod` turns Zod's JIT off in the browser (`jitless: true` in `lib/zod/schemas.ts`), so the report no longer appears. Servers have no CSP and keep the JIT. Never add `unsafe-eval` to the CSP to silence it. Covered by `tests/unit/zod-browser-jitless.test.ts`.
 
+### Operational alerts stopped after an upgrade
+
+- **Symptom:** the alerts webhook no longer receives messages, and the server log has one line per process starting `[ops alerts] the saved alert webhook is on a private or reserved address, or a port other than 443 or 8443`.
+- **Cause:** the alerts webhook follows the organisation webhook target rules: a public host on port 443 or 8443 (`lib/opsWebhookTransport.ts`).
+- **Fix:** use a public `https` URL, or for a chat server on your own network set `OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS=1` on the server and restart. Link-local addresses, and loopback in production, are never allowed (that log line says so). Then use **Send test message** in Super admin → Settings ([The alerts webhook](/deploy/operations#the-alerts-webhook)).
+
 ### `npm run db:backup` fails
 
 | Message | Cause and fix |
@@ -318,6 +325,10 @@ The CI test mode (`CI=true` with `ALLOW_INSECURE_PRODUCTION_TESTS=1`) exists for
 | `Backup failed: Required PostgreSQL command is unavailable.` | Install `psql`, `pg_dump` and `pg_restore` on the host |
 | `Backup failed: PostgreSQL command failed.` with `sslaccept=strict` and no `sslcert` | The tools are asked for the system trust store (`sslrootcert=system`), which needs PostgreSQL client 16 or newer. Upgrade the client, or add `sslcert` with the provider's CA file |
 | `Backup failed: Required age command is unavailable.` | `BACKUP_AGE_RECIPIENT` is set but `age` is not installed |
+| A boxed `WARNING: this backup is NOT encrypted` on stderr | `BACKUP_AGE_RECIPIENT` is unset. The local archive was written and the command exits 0. Set the recipient, or pass `--allow-unencrypted` (or `BACKUP_ALLOW_UNENCRYPTED=1`) if plaintext is intended |
+| `Backup failed: Refusing to upload an unencrypted backup to S3. ... The local archive <name> was kept.` | `--s3-bucket` without `BACKUP_AGE_RECIPIENT`. Set the recipient (recommended), or pass `--allow-unencrypted` to upload a plaintext archive on purpose |
+| `Backup failed: S3 upload failed (<code>); the local archive <name> was kept. Uploads ask for AES256 server-side encryption by default and this store appears to reject it ...` | The S3-compatible store rejects the server-side encryption header. Pass `--s3-server-side-encryption none` and enable default encryption on the bucket |
+| `Backup failed: S3 upload failed (<code>); ... Check the bucket, the endpoint and the credential.` | Any other upload failure, with the provider's error code (`AccessDenied`, `NoSuchBucket` and so on) but not its message. The local archive is kept |
 | `Restore failed.` when restoring a `.dump.age` archive | Restore prints only its own refusals. An encrypted archive needs `BACKUP_AGE_IDENTITY_FILE` pointing at the age private key, for that command only |
 
 ## Further reading

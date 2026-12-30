@@ -1,6 +1,6 @@
 # Kubernetes with Helm
 
-The chart in `charts/yuyu/` (chart `0.3.0`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, its own ServiceAccount, a NetworkPolicy (on by default since 0.3.0), an optional Ingress, HPA and PodDisruptionBudget, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade. The authority is `charts/yuyu/README.md` and `charts/yuyu/values.yaml`.
+The chart in `charts/yuyu/` (chart `0.3.1`, `appVersion` `0.1.0`, `kubeVersion >=1.25.0-0`) deploys the Yuyu application as a Deployment with a Service, its own ServiceAccount, a NetworkPolicy (on by default since 0.3.0), an optional Ingress, HPA and PodDisruptionBudget, and a Helm hook Job that runs database migrations. It does not deploy PostgreSQL, Redis, storage or SMTP, and it creates no Secret. The value table is in [Deployment](/reference/deployment#helm-chart). This page walks through an install and an upgrade. The authority is `charts/yuyu/README.md` and `charts/yuyu/values.yaml`.
 
 ## What the chart renders
 
@@ -14,6 +14,7 @@ The chart in `charts/yuyu/` (chart `0.3.0`, `appVersion` `0.1.0`, `kubeVersion >
 | `poddisruptionbudget.yaml` | PodDisruptionBudget (`policy/v1`) | `podDisruptionBudget.enabled` |
 | `networkpolicy.yaml` | Two NetworkPolicies: one for the application pods, one (a hook) for the migration Job | `networkPolicy.enabled` (default `true`; the peers must be stated, see [Network policy](#network-policy)) |
 | `migration-job.yaml` | Job `<release>-yuyu-migrate`, a `pre-install,pre-upgrade` hook | `migration.enabled` (default `true`) |
+| `migration-serviceaccount.yaml` | The migration Job's own ServiceAccount, a hook created just before the Job and deleted with it when the migration succeeds; no API token | `migration.enabled` and `migration.serviceAccount.create` (default `true`, since chart 0.3.1) |
 
 Object names are `<release>-yuyu` unless you set `fullnameOverride`. With release name `yuyu` the Deployment is `yuyu-yuyu` and the migration Job `yuyu-yuyu-migrate`, which is what the commands on this page use. With `fullnameOverride: yuyu` they become `yuyu` and `yuyu-migrate`; adjust the commands if you set it.
 
@@ -43,6 +44,8 @@ The chart sets `NODE_ENV`, `PORT`, `HOSTNAME` and `UV_THREADPOOL_SIZE` itself. E
 Publish two images from one commit with one immutable tag: the `runner` target (application) and the `migrator` target. See [Docker on a single host](/deploy/docker#_1-get-the-images) for build commands, or [CI/CD](/deploy/ci-cd) for automated publishing. The chart defaults point at `ghcr.io/your-org/...` placeholders and a blank tag falls back to the chart `appVersion` (`0.1.0`), so always set both repositories and both tags, or pin both digests.
 
 If the registry is private, create a pull secret and list it under `imagePullSecrets`. It applies to the app pods and the migration Job.
+
+The `runner` image is built with the stable build-only `NEXT_BUILD_ACTION_SALT` and does not contain the runtime `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, which goes in the runtime Secret only and must differ from the salt ([Docker on a single host](/deploy/docker#_1-get-the-images)). Rotating the runtime key needs no new image: update the Secret and restart every pod.
 
 ## 2. The runtime Secret
 
@@ -201,12 +204,15 @@ Turn `checkInstanceSecrets` on. The release then fails before any pod rolls if `
 | `migration.existingSecret` | `""` (use `existingSecret`) | Secret the Job reads from. Point it at a Secret of its own to keep session, scheduler, SMTP and storage secrets away from the Job. It must hold every key the Job receives: `DATABASE_URL`, plus `MFA_ENCRYPTION_KEY` (the same value as the runtime Secret) when `checkInstanceSecrets` is true. It can also carry the migrator-only `lock_timeout` URL option |
 | `migration.secretKeys` | `[DATABASE_URL]` | Keys passed as environment variables. `MFA_ENCRYPTION_KEY` is added when `checkInstanceSecrets` is true. A key missing from the Secret stops the Job with `CreateContainerConfigError` |
 | `migration.envFromSecret` | `false` | `true` loads the whole Secret with `envFrom`, as chart 0.1.0 did |
-| `migration.podSecurityContext`, `migration.securityContext` | Non-root uid and gid 1000 (the migrator image's `node` user), `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped | |
+| `migration.podSecurityContext`, `migration.securityContext` | Non-root uid and gid 1000 (the migrator image's `node` user), `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped | `readOnlyRootFilesystem` is added from the block below; do not set it here |
+| `migration.readOnlyRootFilesystem.enabled` | `true` (chart 0.3.1) | Read-only root filesystem for the Job. `npx prisma migrate deploy` writes only npm's cache and logs under the home directory and temporary files under `/tmp` |
+| `migration.readOnlyRootFilesystem.writablePaths` | `/tmp` (64Mi), `/home/node` (64Mi) | `emptyDir` volumes. Set `enabled=false` for a migrator image that writes elsewhere (one built from an older or changed Dockerfile) |
+| `migration.serviceAccount.create`, `.name` | `true`, `""` (chart 0.3.1) | The Job's own hook ServiceAccount, with no API token. `create=false` with an empty name uses the namespace's `default` account, as charts before 0.3.1 did; `create=false` with a name uses an account you manage |
 | `migration.resources` | Requests 100m and 256Mi, limits 1 CPU and 1Gi | Raise the memory limit if a migration is `OOMKilled` |
 | `migration.ttlSecondsAfterFinished` | `86400` | A failed Job is kept this long for its log. `null` keeps it |
 | `migration.backoffLimit`, `migration.activeDeadlineSeconds` | `1`, `300` | |
 
-The Job's pod carries the labels `app.kubernetes.io/name: <name>-migrate` and `app.kubernetes.io/component: migration`, not the application's selector labels, so the Service, PodDisruptionBudget and HPA never count it. It runs under the namespace's `default` ServiceAccount (a pre-install hook runs before the chart creates its own), with no API token mounted. With `database.caSecret` set it mounts the CA bundle too.
+The Job's pod carries the labels `app.kubernetes.io/name: <name>-migrate` and `app.kubernetes.io/component: migration`, not the application's selector labels, so the Service, PodDisruptionBudget and HPA never count it. Since chart 0.3.1 it runs under its own ServiceAccount, created as a `pre-install,pre-upgrade` hook (weight `-10`, before the Job) because a pre-install hook runs before the chart's normal resources exist, with no API token mounted (`automountServiceAccountToken: false`). With `database.caSecret` set it mounts the CA bundle too.
 
 A successful Job is deleted. A failed one stays for `ttlSecondsAfterFinished` so you can read its logs:
 
@@ -338,6 +344,10 @@ The default strategy is `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 
 ::: warning Old and new releases side by side
 For a release whose notes forbid overlap, deploy with `--set updateStrategy.type=Recreate --set updateStrategy.rollingUpdate=null`. This causes a short outage. Helm merges maps, so `rollingUpdate` must be cleared explicitly. The previous release's outbox worker marks email kinds it does not know as `FAILED`. The new release requeues such rows once, for those created in the last 7 days.
 :::
+
+### Upgrading to chart 0.3.1
+
+The migration Job now runs with a read-only root filesystem and under its own hook ServiceAccount instead of the namespace's `default` account. Nothing is needed unless the cluster adds image pull secrets (or other settings) to the `default` ServiceAccount: then list the pull secrets in `imagePullSecrets`, or set `migration.serviceAccount.create=false` to keep `default`. A migrator image that writes somewhere other than `/tmp` and its home directory can be run as before with `migration.readOnlyRootFilesystem.enabled=false`. Images are now built with the build-only salt instead of the runtime Server Actions key ([Operations](/deploy/operations#deployment-and-security-hardening-no-migration)).
 
 ### Upgrading from chart 0.2.0
 

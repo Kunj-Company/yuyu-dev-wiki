@@ -21,7 +21,7 @@ Item sources are noted so you can check them. The PR-review checklist in [Securi
 - [ ] The proxy does not buffer `/api/ticket/:token/events` and allows idle reads of at least 30 s. Request-body limit is at least 6 MB
 - [ ] Outbound access from every app process: PostgreSQL, Redis, storage, SMTP (typically 465 or 587), alert webhook (HTTPS 443), organisation webhook receivers (443 and 8443), and Google endpoints if Google sign-in is used
 - [ ] Centralised, PII-scrubbed logs, error reporting, uptime checks and alerts for database, Redis, outbox, mail and backup failures
-- [ ] A dedicated private bucket for backups (separate from the asset bucket), with encryption at rest and a narrowly scoped credential. Optionally an age key pair for client-side backup encryption, with the private key off the backup host
+- [ ] A dedicated private bucket for backups (separate from the asset bucket), with encryption at rest and a narrowly scoped credential. An age key pair for client-side backup encryption (`BACKUP_AGE_RECIPIENT`): without it `db:backup` warns, refuses S3 uploads unless `--allow-unencrypted` is given, and every archive holds working ticket, pass and other stored links, with the private key off the backup host
 - [ ] The operations host has PostgreSQL client tools compatible with the server (16 or newer when `DATABASE_URL` has no `sslcert`) and Node.js 22.12 or later
 
 ## Environment and secrets
@@ -31,7 +31,7 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 - [ ] All twelve required variables are set: `DATABASE_URL`, `AUTH_SECRET`, `AUTH_URL`, `NEXT_PUBLIC_BASE_URL`, `REDIS_URL`, `CRON_SECRET`, `HEALTHCHECK_SECRET`, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, `MFA_ENCRYPTION_KEY`, `TRUSTED_PROXY_IP_HEADER`, `S3_BUCKET`, `S3_REGION`
 - [ ] `AUTH_SECRET`, `CRON_SECRET` and `HEALTHCHECK_SECRET` are each at least 32 characters
 - [ ] Every one of the five secrets was generated independently (`openssl rand -base64 32`): not a value from the repository's templates or workflows, no placeholder wording, not predictable, and not equal to another secret, `S3_SECRET_ACCESS_KEY`, `SMTP_PASSWORD`, `AUTH_GOOGLE_SECRET` or the password in `DATABASE_URL` or `REDIS_URL`
-- [ ] `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is valid base64 of 16, 24 or 32 bytes, and equals the value the image was built with
+- [ ] `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is valid base64 of 16, 24 or 32 bytes, the same on every replica, and differs from the build-only `NEXT_BUILD_ACTION_SALT` the image was built with (the server refuses to start when they are equal)
 - [ ] `MFA_ENCRYPTION_KEY` is valid base64 of exactly 32 bytes, differs from the Server Actions key, is identical on every replica and job, and is stable across releases
 - [ ] `AUTH_URL` and `NEXT_PUBLIC_BASE_URL` are the same HTTPS origin
 - [ ] `DATABASE_URL` has `sslmode=require&sslaccept=strict`, plus `sslcert=<absolute path>` for a private CA with the file mounted. No `verify-ca` or `verify-full`, and no TLS parameter or `host` given twice
@@ -41,7 +41,9 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 - [ ] `S3_ENDPOINT`, if set, is `https://`. `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are both set or both absent
 - [ ] `TRUSTED_PROXY_IP_HEADER` is one of `cf-connecting-ip`, `x-forwarded-for`, `x-real-ip`, and with `x-forwarded-for`, `TRUSTED_PROXY_HOPS` (1 to 10) equals the number of trusted proxies that append to it
 - [ ] If an environment SMTP fallback exists, it has `SMTP_USER` and `SMTP_PASSWORD`, or `SMTP_ALLOW_UNAUTHENTICATED=1` is set deliberately for a private relay
-- [ ] `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS`, `WEBHOOKS_ALLOW_PRIVATE_TARGETS` and `ALLOW_PLAINTEXT_LOCAL_SERVICES` are not set
+- [ ] `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS`, `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY`, `WEBHOOKS_ALLOW_PRIVATE_TARGETS`, `ALLOW_PLAINTEXT_LOCAL_SERVICES` and `NEXT_BUILD_ACTION_SALT` are not set at runtime
+- [ ] `OPS_WEBHOOK_ALLOW_PRIVATE_TARGETS` is set only if the alerts webhook is on your own network
+- [ ] `SECURITY_CONTACT` is set (an `https://` URL or `mailto:` address) if reports about your deployment should reach you rather than Yuyu's maintainers; `/.well-known/security.txt` publishes it
 - [ ] Secrets come from a secrets manager or an owner-only file. They are not in logs, shell traces or deployment records
 - [ ] `SUPER_ADMIN_EMAIL` is set (recommended in `docs/CONFIGURATION.md`)
 - [ ] `ALLOWED_ACTION_ORIGINS` is empty unless a trusted CDN or proxy uses a different host. If set, it is set both for the image build and at runtime. `ALLOWED_EMBED_ORIGINS` lists only exact HTTPS origins you want to permit
@@ -54,10 +56,11 @@ Checked by `scripts/check-production-env.mjs` and, at startup, by `lib/env.ts`. 
 
 - [ ] The commit's Quality gate run is green ([CI/CD](/deploy/ci-cd))
 - [ ] Both images (`runner` and `migrator`) were built from the same commit with the same immutable tag, or are pinned by digest. Nothing deploys `latest`
-- [ ] The application image was built with `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` as a BuildKit secret, `NEXT_PUBLIC_BASE_URL` set to the production origin, and `YUYU_BUILD_SHA` set to the commit
-- [ ] Image repositories are private
-- [ ] If publishing from Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE`, `NEXT_PUBLIC_BASE_URL`, `DOCKERHUB_TOKEN` and `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` are set as repository Actions variables and secrets. Otherwise build from source
-- [ ] On Helm: chart 0.3.0 values reviewed (Ingress `tls` or `tlsTerminatedUpstream`, `database.caSecret`, migration Job secret keys, and the NetworkPolicy peers `networkPolicy.ingress.from` and `networkPolicy.egress.backingServices.to`, see [Kubernetes with Helm](/deploy/kubernetes#network-policy))
+- [ ] The application image was built with the stable `NEXT_BUILD_ACTION_SALT` as the BuildKit secret `next_build_action_salt` (never the runtime Server Actions key), `NEXT_PUBLIC_BASE_URL` set to the production origin, and `YUYU_BUILD_SHA` set to the commit
+- [ ] Image repositories are private. Images built before the build-only salt existed contain the old runtime key
+- [ ] On Docker, the application runs with the hardening flags (`--read-only`, the two `--tmpfs` mounts, `--cap-drop ALL`, `no-new-privileges`, `--memory` and `--pids-limit`; see [Docker on a single host](/deploy/docker#_5-start-the-application))
+- [ ] If publishing from Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_NAMESPACE`, `NEXT_PUBLIC_BASE_URL`, `DOCKERHUB_TOKEN` and `NEXT_BUILD_ACTION_SALT` are set as repository Actions variables and secrets. Otherwise build from source
+- [ ] On Helm: chart 0.3.1 values reviewed (Ingress `tls` or `tlsTerminatedUpstream`, `database.caSecret`, migration Job secret keys, `imagePullSecrets` if pull secrets were on the namespace's `default` ServiceAccount, and the NetworkPolicy peers `networkPolicy.ingress.from` and `networkPolicy.egress.backingServices.to`, see [Kubernetes with Helm](/deploy/kubernetes#network-policy))
 - [ ] `/api/internal/` and `/api/health/db` are not routed through the public ingress or reverse proxy
 
 ## Database and migrations

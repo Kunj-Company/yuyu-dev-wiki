@@ -41,7 +41,7 @@ CHECK constraints repeat every Zod limit. `SpeakerProposal_decision_pending_only
 | --- | --- |
 | Set up, open, close and reopen the call; formats; questions | `events.manage` (owners, admins, custom roles with it; `speakerCallOrganiser`). No co-organiser grant |
 | Send a proposal | Anyone who can see the event page, while the call is open |
-| Edit (while open) or withdraw (until a decision) | Whoever holds the manage link, or the signed-in speaker (their proposals and ones sent to their verified address) |
+| Edit (while open) or withdraw (until a decision) | Whoever holds the manage link, or the signed-in speaker (proposals sent from their account, and ones sent signed out to their verified address) |
 | Review | `events.manage`, and co-organisers with the event's `REVIEW_PROPOSALS` grant (`resolveProposalReviewer`) |
 | See every review, averages and withdrawn proposals | `events.manage` |
 | Proposals CSV | `events.manage` **and** `exports.attendees` |
@@ -56,7 +56,7 @@ CHECK constraints repeat every Zod limit. `SpeakerProposal_decision_pending_only
 
 `submitSpeakerProposal` takes the `SpeakerCall` row lock, re-checks the phase, counts the person's proposals (all but withdrawn, by account and by address), validates format and answers, creates the proposal and queues the receipt in one transaction, so simultaneous proposals can't pass the per-person limit together. Signed in, the account's email is used and an email in the request is ignored. Signed out, a 256-bit manage token is generated, only its digest is stored, and the raw value goes only into the queued receipt.
 
-`/proposal/:token` checks the token's shape before any lookup and shows the same "no longer valid" page for unknown, malformed and replaced tokens. It is `no-store`, `no-referrer` and not indexed; `/proposal/` is disallowed in `robots.txt` and `proposal` is a reserved organisation slug. Signed-in speakers see **Your proposals** on the call page instead.
+`/proposal/:token` checks the token's shape before any lookup and shows the same "no longer valid" page for unknown, malformed and replaced tokens. It is `no-store`, `no-referrer` and not indexed; `/proposal/` is disallowed in `robots.txt` and `proposal` is a reserved organisation slug. Signed-in speakers see **Your proposals** on the call page instead. A proposal sent from an account belongs to that account alone: another account that later verifies the same address does not see, edit, withdraw or answer it, and it is not in that account's export or deletion. Proposals sent signed out match the verified address (`OR: [{ userId }, { userId: null, submitterEmail }]` in `lib/core/speakerCalls.ts`); an unverified address matches nothing.
 
 ### Review
 
@@ -91,7 +91,7 @@ All four are category `essential` (they answer the person's own proposal), not b
 | --- | --- |
 | Rate limits | `proposalSubmit` 20/hour per address and per mailbox (`lib/mailboxKey.ts`) or account; `proposalManage` 30/min per link or account (edits, withdrawals, answers); reviews and decisions use the per-user `action` bucket |
 | Audit | `SPEAKER_CALL_CREATED`, `_UPDATED`, `_STATUS_CHANGED`, `_FORMAT_SAVED`, `_FORMAT_REMOVED`, `_FIELD_SAVED`, `_FIELD_DELETED`; `SPEAKER_PROPOSAL_SUBMITTED`, `_UPDATED`, `_WITHDRAWN`, `_DECISION_SET`, `_DECISIONS_SENT`, `_CONFIRMED`, `_DECLINED`, `_SCHEDULED`; `PROPOSAL_REVIEW_SAVED`, `PROPOSAL_REVIEW_DELETED`; `SPEAKER_PROPOSALS_EXPORTED`. Ids, decisions, counts and "account" or "link" only; never a token, an address, a score or text |
-| Personal export | `speakerProposals`: proposals sent signed in or to the verified address, with co-speakers, answers, the told status, `decisionSentAt`, `respondedAt`. Never link digests, an unsent `decision` or reviews |
+| Personal export | `speakerProposals`: proposals sent from the account, or sent signed out to its verified address, with co-speakers, answers, the told status, `decisionSentAt`, `respondedAt`. Never link digests, an unsent `decision` or reviews |
 | Account deletion | Deletes the same proposals (with co-speakers, answers and reviews). A programme speaker or session made from a proposal is organiser content and stays. A reviewer's reviews go with their account |
 
 ## Invariants
@@ -101,6 +101,7 @@ All four are category `essential` (they answer the person's own proposal), not b
 - **Lock order:** the `SpeakerCall` row, then the proposal row, for submissions, withdrawals, decisions, sends, answers and placements.
 - **Tokens are capabilities.** Manage and response tokens are shape-checked, stored as SHA-256 digests, and appear only in their queued emails.
 - **Never automatic.** Decision emails go only when an organiser presses **Send decisions**.
+- **A proposal sent from an account is reached only by that account.** Address matching applies only to proposals sent signed out.
 
 ## Testing
 

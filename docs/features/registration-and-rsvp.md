@@ -239,6 +239,7 @@ sequenceDiagram
 - Recipients: `{ eventId, status: CONFIRMED, isCrew: false, attendanceCheck: { is: null } }` (`unaskedWhere`). `AttendanceCheck.rsvpId` is unique, so a double send never asks anyone twice.
 - Tokens: 32 random bytes, base64url; only the SHA-256 digest (`tokenHash`) is stored. Reminders (at most every 12 h per guest) and hand-shared links rotate the token, so older links 404.
 - A No with `Event.attendanceCheckReleaseOnDecline` on goes through `cancelRsvpForUser`, so capacity, promotion and team rules apply unchanged. A checked-in guest keeps their place.
+- Permissions: sending and reminders need `guests.email`. Turning **Free the place when a guest says No** on or off, and **Share attendance link** for one guest, also need registration management on the event (`canManageRegistrationsFor`: `events.manage`, `guests.manage` or the event's `MANAGE_REGISTRATIONS` grant), because a No can then cancel the registration; without it the switch is read-only with a note and the menu item is hidden (`RELEASE_PERMISSION_ERROR`).
 - Rate limits: `attendanceCheckSend` 10/h, `attendanceCheckLink` 60 per 10 min, `attendanceCheckReply` 10/min. Audits: `ATTENDANCE_CHECK_SENT`, `_REMINDED`, `_SETTINGS_UPDATED`, `_LINK_SHARED`, `_RELEASED`, never with the token.
 
 ### Guest lists and exports

@@ -18,6 +18,7 @@ Yuyu authenticates people with Auth.js v5 (`next-auth`). It supports email and p
 | `lib/mfa.ts` | TOTP seeds (AES-256-GCM under HKDF subkeys), `consumeMfaCode`, recovery codes |
 | `lib/mfaLockout.ts` | `attemptSecondFactor`: per-account wrong-code counter and delays |
 | `lib/reauth.ts` | `hasRecentAuthentication()` (10 minutes) |
+| `lib/accountProof.ts` | `verifyAccountProof`: the current password or an authenticator code on top of a recent sign-in, for changing the email, turning on MFA and deleting the account |
 | `lib/superAdminMfa.ts` | Signed super-admin step-up cookie |
 | `lib/superAdminPosture.ts` | Warns when the `SUPER_ADMIN_EMAIL` account has no authenticator |
 | `lib/permissions.ts` | `requireAuth`, `requireSuperAdmin`, `requireSuperAdminMfa` |
@@ -91,11 +92,17 @@ New passwords use `newPasswordSchema`: at least 12 characters, at most 128, and 
 
 The account fingerprint is a truncated SHA-256 of the normalised email, so Redis never holds an email. When the account exists, the request that first takes the account key over its limit writes one `SIGN_IN_ACCOUNT_LIMIT_REACHED` audit event (no address, email or count), listed on the super-admin Security page. Without Redis in production the account key fails closed.
 
-Reaching the account-wide ceiling would also refuse the owner, so a browser that has completed a sign-in to the account skips **only that key**. After every successful web sign-in, `events.signIn` sets a signed, `HttpOnly` known-device cookie (`yuyu.known-device.v1`, `__Host-` prefixed on HTTPS, 180 days). It lists up to five accounts as pairs of account fingerprint and user id, signed with an HMAC keyed by `AUTH_SECRET`. `verifyPasswordCredentials` honours it only after looking up the account by email and checking that the listed user id still owns it. It grants nothing on its own: it only decides which rate-limit keys apply.
+A wrong password for an existing account (web or app) writes `SIGN_IN_PASSWORD_FAILED` at most once per account every 15 minutes (`noteFailedPasswordSignIn` in `lib/credentialsAuth.ts`, bucket `signInFailureAudit`). The row names the account as its target and holds no address, email or password; an unknown address writes nothing. It is not awaited, so the answer takes the same time either way, and nothing is written when the limiter can't count (production without Redis). The super-admin Security page lists it.
 
-The mobile apps get the same exemption with a token (mobile contract 1.6.0). Every mobile `Session` carries a `deviceToken` (`ykd_…`, `mobileDeviceToken`): HMAC-signed with `AUTH_SECRET` in its own domain, naming the account fingerprint, the user id and the user's current `sessionVersion`, valid 180 days. An app that sends it back in the `X-Yuyu-Device-Token` header on `POST /api/mobile/v1/auth/login` skips only the account-wide key, provided the token is genuine, unexpired, for the email being signed in to, the user id still owns that email and the `sessionVersion` is still current. Binding it to `sessionVersion` means a password change or reset, an MFA change or "sign out everywhere" retires every earlier token; the web cookie is checked against email ownership only. An invalid token is ignored, never an error, and app releases that don't send one count against all three keys. See [Mobile API](/api/mobile-api#known-device-token-1-6-0).
+Reaching the account-wide ceiling would also refuse the owner, so a browser that has completed a sign-in to the account skips **only that key**. After every successful web sign-in, `events.signIn` sets a signed, `HttpOnly` known-device cookie (`yuyu.known-device.v1`, `__Host-` prefixed on HTTPS, 180 days). It lists up to five accounts, each as account fingerprint, user id and `sessionVersion`, signed with an HMAC keyed by `AUTH_SECRET`. `verifyPasswordCredentials` honours it only after looking up the account by email and checking that the listed user id still owns it and the `sessionVersion` is still current, so a password change or reset, turning MFA on or off, or "sign out everywhere" retires it. Cookies written before the version was added no longer count; the browser's next sign-in writes a new one. It grants nothing on its own: it only decides which rate-limit keys apply.
+
+The mobile apps get the same exemption with a token (mobile contract 1.6.0). Every mobile `Session` carries a `deviceToken` (`ykd_…`, `mobileDeviceToken`): HMAC-signed with `AUTH_SECRET` in its own domain, naming the account fingerprint, the user id and the user's current `sessionVersion`, valid 180 days. An app that sends it back in the `X-Yuyu-Device-Token` header on `POST /api/mobile/v1/auth/login` skips only the account-wide key, provided the token is genuine, unexpired, for the email being signed in to, the user id still owns that email and the `sessionVersion` is still current. Binding it to `sessionVersion` means a password change or reset, an MFA change or "sign out everywhere" retires every earlier token, as for the web cookie. An invalid token is ignored, never an error, and app releases that don't send one count against all three keys. See [Mobile API](/api/mobile-api#known-device-token-1-6-0).
 
 Confirming a password reset is limited per link and client address (`auth` keyed by the token), separately from the per-email `passwordReset` request limit.
+
+### Reset and verification links
+
+Anyone can ask for a reset or verification link for any address, so asking again never cancels a link that is still live. Up to three unexpired links per address are kept (`MAX_LIVE_RESET_LINKS` in `app/actions/password-reset.ts`, `MAX_LIVE_VERIFICATION_LINKS` in `lib/emailVerification.ts`); while three are live a request sends nothing new and gives the same on-screen answer. Only expired links are removed when a new one is made. A completed reset or password change removes every reset link, and confirming the address removes the verification links. The per-mailbox budgets (`passwordReset`, `emailVerification`) count only requests that actually sent a link; the per-client-address key counts every request.
 
 ### Email verification
 
@@ -116,7 +123,7 @@ Sign-up answers the same for registered and new addresses. Sign-in redirects go 
 - `authAdapter.linkAccount` refuses a Google account whose email does not equal the account's email, stores only `provider`, `providerAccountId`, `type` and `userId` (never OAuth access, refresh or ID tokens), and audits `GOOGLE_ACCOUNT_LINKED`. The account's Security activity shows it as "Google sign-in linked".
 - `events.signIn` marks the user's email verified after a Google sign-in.
 
-**Mobile Google sign-in** (`verifyGoogleIdToken`) is off until `GOOGLE_MOBILE_CLIENT_IDS` lists the apps' client ids. A token issued for the web client id must name one of those ids as `azp`. Without the list, `/api/mobile/v1/auth/config` stops advertising Google and verification fails closed. `completeGoogleSignIn` applies the same linking rules and audit.
+**Mobile Google sign-in** (`verifyGoogleIdToken`) is off until `GOOGLE_MOBILE_CLIENT_IDS` lists the apps' client ids. A token issued for the web client id must name one of those ids as `azp`. Without the list, `/api/mobile/v1/auth/config` stops advertising Google and verification fails closed. `completeGoogleSignIn` applies the same linking rules and audit. Each ID token signs in once: a digest of its `jti` (or of the whole token) is recorded in Redis for 70 minutes, longer than the token lives (`googleIdTokenUse`), and a reused token gets the same 401 as a bad one; without Redis in production the exchange is refused. An attempt that issues no session gives the token back, so a retry can still yield one session. The released apps send no nonce, and tokens without one are accepted.
 
 ### What bumps `sessionVersion`
 
@@ -125,7 +132,7 @@ Code that increments `sessionVersion`, which signs the user out everywhere:
 | Where | Trigger |
 | --- | --- |
 | `app/actions/account.ts` | Password change or add (also deletes the user's `Session` rows) |
-| `app/actions/password-reset.ts` | Completed reset (also verifies the email, clears the MFA failure count and deletes `Session` rows) |
+| `app/actions/password-reset.ts` | Completed reset (also verifies the email and deletes `Session` rows; the MFA wrong-code count is left as it is) |
 | `app/actions/security.ts` | MFA enabled or disabled (revokes mobile sessions; `Session` rows are not deleted, the version check ends those web sessions and retention removes the rows later) |
 | `lib/core/accountSecurity.ts` | "Sign out everywhere" (web and mobile) |
 | `lib/core/accountDeletion.ts` | Account deletion requested by the person or started by support (see [Account deletion](/features/account-deletion)) |
@@ -142,16 +149,27 @@ Each of these also revokes the person's AI assistant connections (MCP OAuth gran
 `hasRecentAuthentication()` is true when the session's `authenticatedAt` is under 10 minutes old. Callers include:
 
 - password change (`app/actions/account.ts`)
-- MFA enrol, confirm and disable, replacing recovery codes, and revoking sessions (`app/actions/security.ts`)
+- MFA enrol, confirm and disable, replacing recovery codes, and revoking sessions (`app/actions/security.ts`); enrolling also needs the account proof below
 - membership changes (`app/actions/membership.ts`)
 - API client management (`app/actions/api-clients.ts`)
 - giving AI assistants more access: turning MCP on or adding a tool group (`lib/core/mcpSettings.ts`); allowing an assistant through OAuth needs a fresh second factor instead when the account has two-step verification (`approveMcpAuthorization` in `lib/core/mcpOAuth.ts`)
 - connecting Google Sheets or Notion, starting a sync and adding columns to one (`lib/core/integrations.ts`, `lib/core/googleSheetsConnect.ts`, `lib/core/notionIntegration.ts`)
 - creating a webhook endpoint, changing its URL or event types, rotating its secret and turning it back on (`app/actions/webhooks.ts`)
 - the venue station PIN (`app/actions/checkin-station.ts`)
-- deleting the account (`app/actions/account-deletion.ts`) and asking for an email change (`app/actions/account-email.ts`)
+- deleting the account (`app/actions/account-deletion.ts`) and asking for an email change (`app/actions/account-email.ts`), both with the account proof below
+- downloading the personal data export (`GET /api/exports/account` answers 403 with `X-Yuyu-Reauth-Required: 1`, and the card offers **Sign in again**)
 
 On failure, return a clear error. Where the UI can offer a fresh sign-in, set `reauthRequired: true` on the `ActionResult` (the station PIN and webhook forms offer **Sign in again**).
+
+### Account proof
+
+A recent sign-in is not enough on its own for changes that could take an account over, because anyone holding a fresh session cookie has one. Changing the sign-in email, turning on two-step verification and deleting the account also call `verifyAccountProof` (`lib/accountProof.ts`):
+
+- **MFA on:** a current authenticator code, claimed once with `consumeMfaCode` and counted by `attemptSecondFactor` (surfaces `change_email` and `delete_account`). Deletion also accepts a recovery code, which is removed and audited as `MFA_RECOVERY_CODE_USED`.
+- **No MFA, password account:** the current password. Turning on MFA asks for it before the QR code appears.
+- **Google only:** the recent sign-in is the proof.
+
+The code that turns on two-step verification is claimed like any other, so signing in straight afterwards needs the next code if the app still shows the same one.
 
 ### MFA
 
@@ -166,9 +184,9 @@ On failure, return a clear error. Where the UI can offer a fresh sign-in, set `r
 
 - Before looking at the code it locks the `User` row `FOR UPDATE` and reserves the attempt as failed, so parallel guesses cannot all pass an unlocked check.
 - After 5 consecutive wrong codes the next attempt waits 1 minute, doubling per further wrong code up to 15 minutes. A count with no attempt for 24 hours starts again from zero.
-- A correct code clears the count, and so does a completed password reset.
+- Only a correct code clears the count. A completed password reset leaves it as it is, because a mailbox is not a second factor, so a running wait continues after a reset.
 - Wrong codes are audited as `MFA_CHALLENGE_FAILED`, delays as `MFA_CHALLENGE_LOCKED`. The first delay of a run emails the owner a link-free notice (outbox kind `mfa-lockout-notice`).
-- Surfaces: `sign_in` (web and mobile), `super_admin_step_up`, `disable_mfa`, `regenerate_recovery_codes` and `delete_account`, plus `connect_assistant` for MCP. The message is "Too many incorrect codes. Try again in N minutes." The mobile login answers `RATE_LIMITED` with `Retry-After`.
+- Surfaces: `sign_in` (web and mobile), `super_admin_step_up`, `disable_mfa`, `regenerate_recovery_codes`, `delete_account`, `change_email` and `enable_mfa`, plus `connect_assistant` for MCP. The message is "Too many incorrect codes. Try again in N minutes." The mobile login answers `RATE_LIMITED` with `Retry-After`.
 
 ### Super-admin step-up
 
@@ -179,12 +197,12 @@ On failure, return a clear error. Where the UI can offer a fresh sign-in, set `r
 
 ### Mobile sessions
 
-`/api/mobile/v1/auth/login` and `/auth/google` (both on the proxy's `auth` bucket) verify with the same `verifyPasswordCredentials` or `verifyGoogleIdToken` plus `completeGoogleSignIn`, then call `issueMobileSession`, which binds the session to the `sessionVersion` checked with the credential and audits `MOBILE_SIGNED_IN`.
+`/api/mobile/v1/auth/login` and `/auth/google` (both on the proxy's `auth` bucket; `/auth/google` also applies the per-address `auth` bucket in the route) verify with the same `verifyPasswordCredentials` or `verifyGoogleIdToken` plus `completeGoogleSignIn`, then call `issueMobileSession`, which binds the session to the `sessionVersion` checked with the credential and audits `MOBILE_SIGNED_IN`.
 
 - Tokens are 32 random bytes behind a type prefix (`yma_` access, `ymr_` refresh). Only SHA-256 digests are stored in `MobileSession`. Access tokens last 15 minutes and refresh tokens 60 days (`lib/mobile/tokens.ts`).
 - A session ends 180 days after sign-in however often it is refreshed (`MOBILE_SESSION_MAX_LIFETIME_MS`). Returned expiries are capped at that point.
 - **Refresh** rotates the pair in one transaction whose `updateMany` predicate includes the presented hash, so two racing refreshes have one winner. Every replaced refresh digest is kept in `MobileRefreshTokenHistory` for the life of the session.
-- **Reuse:** presenting any rotated-away refresh token revokes the session and audits `MOBILE_REFRESH_TOKEN_REUSED`. The one exception is the token replaced by the latest rotation, within `REFRESH_REUSE_GRACE_MS` (30 seconds): that is a likely retry after a lost response and is refused without revoking. Every failure looks the same to the client.
+- **Reuse:** presenting any rotated-away refresh token revokes the session and audits `MOBILE_REFRESH_TOKEN_REUSED`. The one exception is the token replaced by the latest rotation, within `REFRESH_REUSE_GRACE_MS` (30 seconds): that is a likely retry after a lost response and is refused without revoking, audited as `MOBILE_REFRESH_TOKEN_RETRY_REFUSED`. Every failure looks the same to the client.
 - `requireMobileUser` rejects a session whose stored `sessionVersion` no longer matches the user's. Only access and refresh-token failures share the generic 401.
 
 See [Mobile API](/api/mobile-api).
@@ -214,7 +232,8 @@ See [Mobile API](/api/mobile-api).
 | Area | Files |
 | --- | --- |
 | JWT, web sessions and cookies | `tests/unit/auth-session.test.ts`, `tests/unit/web-session.test.ts`, `tests/unit/auth-adapter.test.ts`, `tests/unit/auth-inputs.test.ts`, `tests/integration/session-hygiene.db.test.ts` |
-| Sign-in limits and known devices | `tests/unit/sign-in-rate-limit.test.ts`, `tests/unit/known-device.test.ts`, `tests/integration/signin-limit-per-client.db.test.ts`, `tests/integration/mobile-google-device-token.db.test.ts` |
+| Account proof | `tests/unit/account-proof.test.ts`, `tests/unit/account-email-actions.test.ts`, `tests/unit/security-actions.test.ts` |
+| Sign-in limits and known devices | `tests/unit/sign-in-rate-limit.test.ts`, `tests/unit/sign-in-failure-audit.test.ts`, `tests/unit/known-device.test.ts`, `tests/integration/signin-limit-per-client.db.test.ts`, `tests/integration/mobile-google-device-token.db.test.ts` |
 | Email verification and sign-up | `tests/unit/email-verification.test.ts`, `tests/integration/email-verification-password.db.test.ts`, `tests/integration/signup-enumeration.db.test.ts` |
 | Google | `tests/unit/google-auth.test.ts`, `tests/unit/google-signin.test.ts`, `tests/unit/auth-google-runtime.test.ts`, `tests/integration/google-authoritative-link.db.test.ts` |
 | MFA, lockout and reset | `tests/unit/mfa.test.ts`, `tests/unit/mfa-lockout.test.ts`, `tests/unit/password-reset.test.ts`, `tests/unit/security-actions.test.ts`, `tests/integration/mfa-attempt-lockout.db.test.ts`, `tests/integration/mfa-key-derivation.db.test.ts`, `tests/integration/recovery-code-audit.db.test.ts` |

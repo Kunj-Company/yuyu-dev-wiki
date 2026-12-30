@@ -113,7 +113,7 @@ The migration-order step fails when a migration directory isn't named `<14-digit
 
 ### `quality.yml` (workflow "Quality gate", job `verify`)
 
-Runs on Node 22 with Postgres 16 and Redis 7 services, a 45-minute timeout, and a CI-only environment (throwaway secrets, two different keys for `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` and `MFA_ENCRYPTION_KEY`, `SMTP_SERVICE=test`, `ALLOW_INSECURE_PRODUCTION_TESTS=1`). In order:
+Runs on Node 22 with Postgres 16 and Redis 7 services, a 45-minute timeout, and a CI-only environment (throwaway secrets, two different keys for `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` and `MFA_ENCRYPTION_KEY`, `SMTP_SERVICE=test`, `ALLOW_INSECURE_PRODUCTION_TESTS=1`, accepted only because the job runs on a GitHub Actions runner). The build itself uses a build-only `NEXT_BUILD_ACTION_SALT` derived from the repository name, never the runtime key. Locally, `test:e2e:production` also needs `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1`. In order:
 
 1. `npm ci`, `npm audit --omit=dev`
 2. `npm run db:deploy`, `npm run db:verify`

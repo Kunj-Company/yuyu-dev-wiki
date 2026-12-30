@@ -25,7 +25,7 @@ The personal data registry is how Yuyu knows where personal data lives and what 
 | --- | --- | --- |
 | Personal export | `exportForUser`: owns a section (`section` + `load`), is part of one (`includedIn`), or is `excluded` with the reason | `load(client, { userId, user })` |
 | Account deletion | `deleteForUser`: `cascade` from a parent, `set-null` (row stays, link cleared), `delete` (handler), `anonymise`, `none` (saying what does remove it), or `account` (the `User` row) | `run(client, { userId, email })` |
-| Anonymising a registration or booking | `anonymise`: a handler for the `registration` or `booking` target, `keep` (with the reason), or `not-applicable` | `run(client, ids, now)` |
+| Anonymising a registration or booking | `anonymise`: a handler for the `registration` or `booking` target, `keep` (with the reason), or `not-applicable`. A handler on a model no foreign key ties to the target says how it finds its rows instead (`matchedBy`) | `run(client, ids, now)` |
 | Retention | `retention`: `remove` (scoped handlers), `anonymised` (through its registration's or booking's rule), `expires` (an existing clean-up deletes it), or `keep` | `eventGroup: { counter, count, run }`, `policy: [{ target, stage, run }]` |
 
 A not-personal entry gives its reason instead. Handlers take the database client as an argument and never import it, so the registry can be read and tested without a database and every handler runs in the caller's transaction. **Handlers never audit, never open a transaction and never decide whose data may be touched**: callers own access checks, locks and audit.
@@ -34,8 +34,8 @@ A not-personal entry gives its reason instead. Handlers take the database client
 
 The runners in `lib/personalData/run.ts` walk the personal entries in registry order, so a model added to the registry is covered without changing callers:
 
-- `loadPersonalExport(client, userId)`: the profile first, then every section's loader in parallel. `lib/accountDataExport.ts` shapes it for `GET /api/exports/account` (format version 1; `dataExport` bucket, 5 an hour; audited `ACCOUNT_DATA_EXPORTED`). The sections are `user`, `signInProviders`, `memberships`, `registrations`, `feedback`, `passBookings`, `collaborations`, `emailPreferences`, `speakerProposals`, `emailSuppressions`, `organisationFollows`, `connectedApps` and `pushDevices`.
-- `anonymiseRegistrations(client, rsvpIds, now)` and `anonymiseBookings(client, bookingIds, now)`: keep each row for counts and remove the person. Used by account deletion, guests' **Remove my details** and the retention policy's guests part.
+- `loadPersonalExport(client, userId)`: the profile first, then every section's loader in parallel. `lib/accountDataExport.ts` shapes it for `GET /api/exports/account` (format version 1; needs a sign-in within the last 10 minutes, otherwise a `403` with `X-Yuyu-Reauth-Required: 1` and the card offers **Sign in again**; `dataExport` bucket, 5 an hour; audited `ACCOUNT_DATA_EXPORTED`). The sections are `user`, `signInProviders`, `memberships`, `registrations`, `feedback`, `passBookings`, `collaborations`, `emailPreferences`, `speakerProposals`, `emailSuppressions`, `organisationFollows`, `connectedApps` and `pushDevices`.
+- `anonymiseRegistrations(client, rsvpIds, now)` and `anonymiseBookings(client, bookingIds, now)`: keep each row for counts and remove the person. Used by account deletion, guests' **Remove my details** and the retention policy's guests part. Handlers with `matchedBy` run first, while the registration still holds the person's address.
 - `deleteForUser(client, { userId, email })`: deletes the rows no foreign key reaches (verification tokens with the account's identifiers, invitations to its address, outbox messages to it, its follows and its speaker proposals). Run it in the transaction that deletes the `User` row; the database then applies the cascades and set-nulls the registry records.
 - `countRetention` / `runRetention(client, { kind: "eventGroup", groupId })`: the organiser's **Remove personal details** after an event group ends (`lib/core/groupPersonalData.ts`, see [Event groups](/features/event-groups)).
 - `runPolicyRetention(client, { target, targetId, stage }, limit, now)`: one batch of a retention policy step, through every model's `policy` handlers for that target (`event`, `eventGroup`, `occurrence`) and part (`answers`, `feedbackText`, `guests`).
@@ -50,6 +50,7 @@ Anonymising keeps the row, its status, check-ins and links (team, pass, crew fla
 - A child registered with a parent is anonymised with the parent. Consent time and wording version stay.
 - Feedback is detached from the registration, and its certificate stops working (the token and the name-bearing snapshot are cleared). Answers to email and phone questions are deleted; other answers stay with the anonymous response (free text is the retention policy's **Feedback free text** part).
 - Answers, agenda stars, sponsor leads, attendance replies, wallet passes, ticket-page push devices, team seeker profiles, join requests and submission links are deleted; crew cards are anonymised; integration sync rows are marked so the next sync overwrites the outside copy.
+- Email in the outbox about the registrations is deleted, whether it is waiting, sent or failed, so a pending message is never sent afterwards (`deleteOutboxMessagesForRegistrations` in `lib/personalData/anonymise.ts`). No foreign key reaches a queued message, so the handler matches its payload (`matchedBy`): the registration id (the team decline `rsvp-status` email carries it too), its ticket token (also in a parent's `children` list), its crew card id, an anonymised booking's booking email, and messages to the person's address that name the registration's event, team or submission. Only the guest-facing kinds in `OUTBOX_KINDS_ABOUT_REGISTRATIONS` are looked at, in the registrations' organisations or rows without one. A message a worker is sending at that moment finishes and goes with the outbox clean-up. Account mail (password reset, verification), staff mail the same account got about the event and the mail of a booking that is not itself anonymised stay.
 - A booking is marked `dataRemovedAt` (the first time is kept).
 
 ### Disclosures
@@ -64,6 +65,7 @@ Some choices worth knowing:
 
 - **Email preferences and suppressions outlive the account.** They are keyed by an HMAC of the address, not the account, so a deleted account's opt-outs keep working and a bouncing mailbox stays suppressed.
 - **Speaker records and sponsor contacts** are managed by the organiser, not the account, and are not deleted with it.
+- **Bookings and proposals follow who made them.** The export and account deletion take the event-group bookings the account made, and bookings made signed out whose contact is the account's verified email; another account's booking that names the address is never exported to the contact or anonymised by the contact's account deletion, places and registrations included. Speaker proposals are matched the same way: those sent from the account, and those sent signed out to its verified address; a proposal sent from one account is never reached by another account that verifies the same address.
 - **Judge scores and reviews** are deleted with the account (cascade), as before the registry. Keeping them as "Removed account" is an open follow-up.
 - **An integration connection's account label** (what the outside service calls the account) stays when the member who connected it deletes their account, because owners need it to know which outside access they would revoke.
 
@@ -83,7 +85,7 @@ When you add a model, add its entry in `lib/personalData/registry.ts` and descri
 - a model with a foreign key to `User`, `RSVP`, `PassBooking` or `Pass` is classified not personal, or a not-personal model has a column that looks personal (an email, phone or user id) not listed in `reviewedFields`;
 - a `cascade` or `set-null` claim does not match the real foreign key, or a cascade chain does not end at `User`;
 - an export section has no loader or two, or an `includedIn` names no section;
-- a `registration` or `booking` handler is on a model not keyed that way;
+- a `registration` or `booking` handler is on a model not keyed that way and gives no `matchedBy`;
 - the event-group removal or a retention policy step gains or loses a model, or a model removed by an anonymise handler is marked `keep`.
 
 Update the table in Yuyu's `docs/PERSONAL_DATA.md` too. See [Change the schema](/guides/change-the-schema).
@@ -93,7 +95,8 @@ Update the table in Yuyu's `docs/PERSONAL_DATA.md` too. See [Change the schema](
 | File | Covers |
 | --- | --- |
 | `tests/unit/personal-data-registry.test.ts` | Completeness, foreign keys, sections, handlers, disclosures, the docs table |
-| `tests/integration/personal-data-registry.db.test.ts` | Handlers against a real schema |
+| `tests/integration/personal-data-registry.db.test.ts` | Handlers against a real schema, including the outbox messages deleted on anonymising |
+| `tests/integration/guest-data.db.test.ts` | **Remove my details**, including the mail of ended and upcoming registrations |
 | `tests/unit/account-data-export.test.ts`, `tests/integration/account-export-bookings.db.test.ts` | The export |
 | `tests/integration/group-personal-data.db.test.ts` | Event-group removal through the registry |
 

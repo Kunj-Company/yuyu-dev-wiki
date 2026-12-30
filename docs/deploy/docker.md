@@ -34,13 +34,13 @@ docker pull registry.example.com/yuyu:${YUYU_VERSION}
 ```bash
 export YUYU_VERSION=1.0.0
 export NEXT_PUBLIC_BASE_URL=https://events.example.com
-export NEXT_SERVER_ACTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"   # new instance only
+export NEXT_BUILD_ACTION_SALT="<stable build-only salt>"   # once per instance: openssl rand -base64 32
 
 docker build --target migrator \
   --tag registry.example.com/yuyu-migrator:${YUYU_VERSION} .
 
 docker build --target runner \
-  --secret id=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,env=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY \
+  --secret id=next_build_action_salt,env=NEXT_BUILD_ACTION_SALT \
   --build-arg NEXT_PUBLIC_BASE_URL="$NEXT_PUBLIC_BASE_URL" \
   --build-arg YUYU_BUILD_SHA="$(git rev-parse HEAD)" \
   --tag registry.example.com/yuyu:${YUYU_VERSION} .
@@ -48,17 +48,20 @@ docker build --target runner \
 
 Rules:
 
-- The `runner` build fails without the BuildKit secret (`required=true`). The key is consumed while Next.js compiles Server Actions.
+- The `runner` build fails without the BuildKit secret `next_build_action_salt` (`required=true`). The build exposes it to `npm run build` as `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, so Next.js derives the Server Action ids from it and stores it in the image's server reference manifest. Treat the salt as known to anyone with the image: it is not a runtime secret.
+- Keep the salt stable for the instance. With the same salt an unchanged action keeps its id across releases and across the `linux/amd64` and `linux/arm64` builds, so open pages, such as a check-in desk, keep working through a rolling update. A new salt changes every id once; open pages then get "Failed to find Server Action" and need a reload.
+- The runtime key, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, is never given to the build and never in the image. Next.js reads it from the running server's environment before the manifest's value. A production server refuses to start without it, or when it equals the salt stored in an image built by the Dockerfile (the image carries the marker `.next/BUILD_ACTION_SALT`; `lib/env.ts` compares the decoded bytes). A plain `npm run build` outside Docker takes the key from the shell or `.env` and is not checked.
+- Moving from an image built with `--secret id=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,...`: use the old key's value as `NEXT_BUILD_ACTION_SALT` (action ids stay the same, so nothing needs a reload) and give the runtime a newly generated key in the same deploy. Older images contain the old key in `.next/server/server-reference-manifest.json`; keep them in a private registry and delete tags you no longer need.
 - Two settings are build-visible: `NEXT_PUBLIC_BASE_URL`, and `ALLOWED_ACTION_ORIGINS`, which the Dockerfile does **not** pass into the build. If you need it, add `ARG ALLOWED_ACTION_ORIGINS` and `ENV ALLOWED_ACTION_ORIGINS=$ALLOWED_ACTION_ORIGINS` to the `builder` stage and pass `--build-arg`; it must also be set at runtime. Changing either means a rebuild. SMTP, Google sign-in and alerts live in the database and never need one.
 - `YUYU_BUILD_SHA` is optional. With it, the authenticated readiness probe and Super admin → Monitoring show which commit is running.
-- For an existing instance, reuse its existing Server Actions key. Generating a new one invalidates outstanding Server Action forms. Do not share the key between independent Yuyu instances.
+- Do not share the runtime key between independent Yuyu instances. Rotating it is a runtime change only: set the new value and restart every replica (a rolling restart is fine). It invalidates outstanding Server Action forms.
 - Never deploy `latest`. Push immutable tags to a private registry.
 
 What the images contain (`Dockerfile`):
 
 | Image | Contents |
 | --- | --- |
-| `runner` | The Next.js standalone server on `node:22-alpine`, pinned by digest. Runs as the non-root user `nextjs` (uid 1001), has no `.env` files, sets `UV_THREADPOOL_SIZE=16`, includes `font-dejavu` (Sharp needs it for tickets and certificates), and has a `HEALTHCHECK` on `/api/health` |
+| `runner` | The Next.js standalone server on `node:22-alpine`, pinned by digest. Runs as the non-root user `nextjs` (uid 1001). The application files belong to root, so the server process cannot change them; only `/app/.next/cache` belongs to `nextjs`. Has no `.env` files (`.dockerignore` keeps every `.env*` file out of the build context), holds the build-only salt but not the runtime Server Actions key, sets `UV_THREADPOOL_SIZE=16`, includes `font-dejavu` (Sharp needs it for tickets and certificates), and has a `HEALTHCHECK` on `/api/health` |
 | `migrator` | Production dependencies only (`npm ci --omit=dev`, so `npm audit --omit=dev` covers it), `prisma/`, and three scripts: `verify-production-schema.mjs`, `check-instance-secrets.mjs` and the one-off `clear-invalid-upload-urls.mjs`. Runs as uid 1000 (the `node` user). Default command `npx prisma migrate deploy` |
 
 ## 2. Write the environment file
@@ -85,7 +88,7 @@ SUPER_ADMIN_EMAIL=you@example.com
 AUTH_SECRET=<generated, at least 32 characters>
 CRON_SECRET=<generated, at least 32 characters>
 HEALTHCHECK_SECRET=<generated, at least 32 characters>
-NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=<same value as the build>
+NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=<base64, 32 bytes, different from the build's NEXT_BUILD_ACTION_SALT>
 MFA_ENCRYPTION_KEY=<base64, 32 bytes, different from every other secret>
 
 TRUSTED_PROXY_IP_HEADER=x-forwarded-for
@@ -119,8 +122,9 @@ Key points:
 | `DATABASE_URL` has `sslmode=require&sslaccept=strict` (and `sslcert` for a private CA), each parameter once | Startup refuses plain `sslmode=require`, `verify-ca`, `verify-full` and repeated TLS parameters. See [Database TLS](/reference/configuration#database-tls) |
 | Every secret is generated independently with `openssl rand -base64 32` | Startup refuses published placeholders, placeholder wording, predictable values and any two equal secrets (including the password in `DATABASE_URL` or `REDIS_URL`) |
 | `MFA_ENCRYPTION_KEY` is identical for the app and every migrator or one-off container, and stable across releases | It decrypts TOTP seeds and the panel's SMTP, Google and alert secrets. A different key still starts and passes health checks, then fails at use |
-| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` equals the build's value, and differs from `MFA_ENCRYPTION_KEY` | Server Actions break otherwise. If the two keys are equal today, change the Server Actions key |
-| Remove `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS`, `WEBHOOKS_ALLOW_PRIVATE_TARGETS` and `ALLOW_PLAINTEXT_LOCAL_SERVICES` | They are for CI and single-host staging. The preflight refuses the CI test mode and the webhook switch |
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` is the same on every replica, differs from the build's `NEXT_BUILD_ACTION_SALT`, and differs from `MFA_ENCRYPTION_KEY` | Server Actions break across replicas otherwise, and the server refuses to start when the key equals the salt stored in the image. If it equals the MFA key today, change the Server Actions key |
+| Remove `CI`, `ALLOW_INSECURE_PRODUCTION_TESTS`, `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY`, `WEBHOOKS_ALLOW_PRIVATE_TARGETS` and `ALLOW_PLAINTEXT_LOCAL_SERVICES` | They are for CI, local tests and single-host staging. The preflight refuses the CI test mode and the webhook switch, and a production server with the CI test mode refuses to start outside a GitHub Actions runner |
+| Never set `NEXT_BUILD_ACTION_SALT` in the runtime environment | It is a build setting only |
 | Avoid `DATABASE_TLS_ALLOW_UNVERIFIED` | It accepts an unverified database certificate and warns at every start |
 
 Blank values are treated as unset. Never print the file in logs or shell traces.
@@ -173,8 +177,17 @@ docker run -d \
   --restart unless-stopped \
   --env-file /secure/path/yuyu.env \
   --publish 127.0.0.1:3000:3000 \
+  --read-only \
+  --tmpfs /tmp:size=256m,mode=1777,noexec,nosuid,nodev \
+  --tmpfs /app/.next/cache:size=1g,uid=1001,gid=1001,mode=0750,noexec,nosuid,nodev \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  --memory 4g \
+  --pids-limit 512 \
   registry.example.com/yuyu:${YUYU_VERSION}
 ```
+
+The hardening options mirror the Helm chart's pod settings. The root filesystem is read-only; Next.js writes only its fetch cache under `/app/.next/cache`, and `/tmp` is scratch space, both in memory and emptied on restart. `--cap-drop ALL` and `no-new-privileges` remove Linux capabilities and setuid privilege gains, and the memory and process limits stop one runaway container from taking the host down (4 GB is the Helm chart's limit). When Next.js regenerates a prerendered metadata route (`/sitemap.xml`, `/robots.txt` and similar) it logs `Failed to update prerender cache` and serves the fresh result; that line is expected.
 
 Add `--volume /secure/path/db-ca.pem:/etc/yuyu/db-ca/ca.pem:ro` when `DATABASE_URL` uses `sslcert`. The path is an example; it must match the URL, and the file must be readable by uid 1001 (`chmod 0644`, see step 4).
 
@@ -227,6 +240,13 @@ Use this order for every release:
      --restart unless-stopped \
      --env-file /secure/path/yuyu.env \
      --publish 127.0.0.1:3000:3000 \
+     --read-only \
+     --tmpfs /tmp:size=256m,mode=1777,noexec,nosuid,nodev \
+     --tmpfs /app/.next/cache:size=1g,uid=1001,gid=1001,mode=0750,noexec,nosuid,nodev \
+     --cap-drop ALL \
+     --security-opt no-new-privileges:true \
+     --memory 4g \
+     --pids-limit 512 \
      registry.example.com/yuyu:${YUYU_VERSION}
    ```
 

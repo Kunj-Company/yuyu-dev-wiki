@@ -14,7 +14,7 @@ After an event, organisers collect feedback, optionally issue participation cert
 | `app/actions/feedback-form.ts` | Settings, fields, templates, `loadFeedbackResponsesPage` |
 | `lib/eventDashboard/feedbackResponses.ts` | Paged responses (`FEEDBACK_RESPONSES_PAGE_SIZE` = 25) |
 | `app/api/feedback/route.ts` | Public `POST /api/feedback` |
-| `app/api/feedback/certificate/claim/route.ts`, `app/[orgSlug]/[eventSlug]/feedback/certificate/page.tsx` | Claim a certificate from the emailed link |
+| `app/api/feedback/certificate/claim/route.ts`, `app/[orgSlug]/[eventSlug]/feedback/certificate/page.tsx` | Claim a certificate from the emailed link. The route reads its JSON body through `readBoundedJson` (`lib/boundedBody.ts`) with a 2 KiB cap, like the other public JSON routes, and answers an oversized body with the same 400 as an invalid one |
 | `lib/certificateTemplate.ts` | Template schema (layers, merge tags, fonts), legacy upgrade |
 | `lib/certificateAssets.ts` | `certificateImagesAreOwned` |
 | `lib/renderCertificate.ts` | `renderCustomCertificate`, `defaultCertificateSvg`, `certificateMergeValues` |
@@ -82,7 +82,7 @@ A guest is **identified** only by their personal feedback link or, when signed i
 | `/api/exports/events/:eventId/teams` | `resolveOrganiserEvent` (`lib/core/teams.ts`) | `TEAM_LIST_EXPORTED` |
 | `/api/exports/events/:eventId/judging` | `resolveJudgingOrganiser` (`lib/judgingAccess.ts`) | `JUDGING_SUBMISSIONS_EXPORTED`, `JUDGING_SCORES_EXPORTED` |
 | `/api/exports/events/:eventId/feedback` | Owner or admin | `FEEDBACK_RESPONSES_EXPORTED` |
-| `/api/exports/account` (JSON, not CSV) | The signed-in user (`dataExport` bucket, 5 per hour) | `ACCOUNT_DATA_EXPORTED` |
+| `/api/exports/account` (JSON, not CSV) | The signed-in user, after a sign-in within the last 10 minutes (otherwise `403`; `dataExport` bucket, 5 per hour) | `ACCOUNT_DATA_EXPORTED` |
 
 For the CSV routes, every cell goes through `escapeCsvCell`. It prefixes formula-like values (`=`, `+`, `-` or `@`, even after leading whitespace or control characters) with `'`, and does the same for a sigil after `;` or TAB, because spreadsheet readers that split on those characters start a new cell there. Cells containing `;` or TAB are quoted as well as those with the RFC 4180 characters. `csvByteStream` and `csvStreamResponse` stream rows in bounded batches. On the CSV routes, every denial and every malformed request gets the same empty `404` with `EXPORT_NO_STORE_HEADERS` (`private, no-store`, `no-referrer`, `nosniff`). Audit metadata records filter **names** only (`exportFilterNames`), never search text. The attendee CSV adds one column per day for per-day check-in events, and booking columns for event groups.
 

@@ -65,12 +65,12 @@ Optional, but useful:
 | Variable | When to set it |
 | --- | --- |
 | `AUTH_URL`, `NEXT_PUBLIC_BASE_URL` | Set both to `http://localhost:3000` for localhost-only work. Leave both unset for LAN or phone testing so Auth.js derives the host from the request. Sent emails need an absolute `NEXT_PUBLIC_BASE_URL` for links and images |
-| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | `openssl rand -base64 32`. Not required in development, but required in production |
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | `openssl rand -base64 32`. Not required in development, but required at runtime in production. A local `npm run build` takes it from `.env`; image builds use a separate `NEXT_BUILD_ACTION_SALT` instead ([Docker on a single host](/deploy/docker#_1-get-the-images)) |
 | `CRON_SECRET`, `HEALTHCHECK_SECRET` | `openssl rand -base64 32`. Only needed if you want to call `POST /api/internal/outbox` or `GET /api/health/db` locally |
 | `REDIS_URL` | Point at a Redis you run yourself (the commented example is `redis://localhost:6379`). Compose doesn't start one |
 | `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Point at a local mail catcher to read real emails. In development, SMTP without credentials is accepted |
 | `EMAIL_SEND_RATE_PER_MINUTE` | Outbox emails per minute (1 to 600) when the super-admin **Sending rate** is blank. The default is 20 |
-| `NEXT_DEV_ALLOWED_ORIGINS` | Comma-separated LAN hosts allowed to load dev assets. `127.0.0.1` and every `*.trycloudflare.com` host (any Cloudflare quick tunnel, not only yours) are always allowed (`next.config.ts`), so don't run `npm run dev` against data that matters |
+| `NEXT_DEV_ALLOWED_ORIGINS` | Comma-separated hosts allowed to load dev assets besides `127.0.0.1` (`next.config.ts`): a LAN address, or `*.trycloudflare.com` while testing on a phone through a Cloudflare quick tunnel. That wildcard matches every quick-tunnel host, not only yours, so set it only for the session that needs it |
 | `S3_*` | Only when you work on storage. See [Storage and media](/features/storage-and-media) |
 
 Generate every secret independently:
@@ -90,7 +90,7 @@ Development doesn't enforce transport security, but production does (`lib/env.ts
 | `DATABASE_URL` with `sslmode=require&sslaccept=strict` | Production requires a verified TLS connection to a remote database, in Prisma's spelling (add `sslcert=` for a private CA). `verify-ca` and `verify-full` are refused. Loopback hosts and Unix sockets are exempt |
 | `DATABASE_TLS_ALLOW_UNVERIFIED` | `1` accepts plain `sslmode=require` for a provider whose certificate can't be verified, with a warning on every start |
 | `TRUSTED_PROXY_IP_HEADER`, `TRUSTED_PROXY_HOPS` | Which header carries the client address, and with `x-forwarded-for` how many trusted proxies append to it (1 to 10, default 1). Locally there is no proxy, so requests share one rate-limit identity |
-| `ALLOW_INSECURE_PRODUCTION_TESTS` | Automated tests only. With `CI=true` it turns off every transport check of a production build. `production:check` refuses it unless run with `--allow-insecure-test-mode` |
+| `ALLOW_INSECURE_PRODUCTION_TESTS` | Automated tests only. With `CI=true` it turns off every transport check of a production build. A production server accepts the pair only on a GitHub Actions runner or with `ALLOW_INSECURE_PRODUCTION_TESTS_LOCALLY=1` (a local run of the production browser tests, see [Testing](/reference/testing)). `production:check` refuses it unless run with `--allow-insecure-test-mode` |
 | `ALLOW_PLAINTEXT_LOCAL_SERVICES` | Single-host staging only (`compose.staging.yml`): plaintext to PostgreSQL, Redis, S3 and SMTP when their host is loopback or a single-label Compose service name |
 | `GOOGLE_MOBILE_CLIENT_IDS` | The mobile apps' Google client ids. Mobile Google sign-in is off until it is set |
 
@@ -107,10 +107,10 @@ This applies every migration in `prisma/migrations/` to `yuyu_dev` and regenerat
 ### 5. Run the app
 
 ```bash
-npm run dev            # prisma generate && next dev
+npm run dev            # prisma generate && next dev -H 127.0.0.1
 ```
 
-Open `http://localhost:3000`. `instrumentation.ts` also starts the in-process outbox worker, so queued emails are processed once a minute.
+Open `http://localhost:3000`. The development server listens on `127.0.0.1` only, so other machines on the network cannot reach it. To test from a phone on the LAN, start it with `npm run dev -- -H 0.0.0.0` and add the computer's LAN address to `NEXT_DEV_ALLOWED_ORIGINS`. `instrumentation.ts` also starts the in-process outbox worker, so queued emails are processed once a minute.
 
 ### 6. Create your first account
 
